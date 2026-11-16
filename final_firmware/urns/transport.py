@@ -2,6 +2,7 @@
 # Supports optional transport mode (blind flood forwarding between interfaces)
 # Uses uasyncio instead of threading
 
+from urns.mem import collect as _gc_collect
 import os
 import sys
 import time
@@ -372,6 +373,25 @@ class Transport:
             return int(getattr(interface, "gravity", 0) or 0)
         except (TypeError, ValueError):
             return 0
+
+    # A path on a higher-gravity interface (a Stump chain's Wi-Fi, gravity
+    # 10) stays while it's alive, against a shorter or newer one on a lower
+    # (LoRa): two chain members are 2 hops apart over Wi-Fi (through the
+    # first Stump) and 1 over their Heltecs, so "fewer hops wins" put all
+    # their traffic -- big chat batches, profiles, DMs -- on the radio, at
+    # LoRa speed (1.0.0-beta.58). Alive: its interface online and the path
+    # confirmed by an announce within GRAVITY_KEEP_S (announces come every
+    # 2 min); past that, the lower one is taken as before.
+    GRAVITY_KEEP_S = 600
+
+    @staticmethod
+    def _keeps(entry, new_if, now):
+        old_if = entry[const.IDX_PT_RECV_IF]
+        if Transport._gravity_of(old_if) <= Transport._gravity_of(new_if):
+            return False
+        if old_if is None or not getattr(old_if, "online", True):
+            return False
+        return now - entry[const.IDX_PT_TIMESTAMP] < Transport.GRAVITY_KEEP_S
 
     @staticmethod
     def _announce_emitted(packet):
@@ -928,6 +948,8 @@ class Transport:
             import gc
             from .crypto.hkdf import hkdf
 
+            from .interfaces import _ticks, slow_ifac
+            t0 = _ticks()
             # Extract IFAC (not masked on wire)
             ifac = raw[2:2 + isz]
 
@@ -948,7 +970,8 @@ class Transport:
 
             # Verify signature
             expected_ifac = interface.ifac_signing_key.sign(new_raw)[-isz:]
-            gc.collect()
+            _gc_collect()
+            slow_ifac("checking a packet from " + interface.name, t0)
 
             if ifac == expected_ifac:
                 if sl(LOG_DEBUG):
@@ -1667,9 +1690,10 @@ class Transport:
             if entry is None:
                 should_add = True
             elif packet.hops < entry[const.IDX_PT_HOPS]:
-                should_add = True
+                should_add = not Transport._keeps(entry, packet.receiving_interface, now)
             elif packet.hops == entry[const.IDX_PT_HOPS]:
-                should_add = emitted > entry[const.IDX_PT_EMITTED]
+                should_add = emitted > entry[const.IDX_PT_EMITTED] \
+                    and not Transport._keeps(entry, packet.receiving_interface, now)
                 if not should_add and emitted == entry[const.IDX_PT_EMITTED]:
                     # Same announce, same cost, reached us over a second
                     # interface: let pathing affinity break the tie (RNS 1.4.1
@@ -1958,7 +1982,7 @@ class Transport:
                 # pressure incrementally. Collect only when actually tight.
                 import gc
                 if gc.mem_free() < 262144:
-                    gc.collect()
+                    _gc_collect()
 
             except Exception as e:
                 log("Transport job error: " + str(e), LOG_ERROR)

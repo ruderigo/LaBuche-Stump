@@ -30,6 +30,10 @@
   .err { color:var(--bad); font-weight:600; }
   .ok { color:var(--ok); font-weight:600; }
   .warn { color:var(--warn); }
+  input.mismatch { border-color:var(--bad); outline:1px solid var(--bad); }
+  fieldset.packq { border:1px solid var(--line); border-radius:8px; margin:10px 0; padding:6px 12px 10px; }
+  fieldset.packq legend { font-weight:600; padding:0 4px; }
+  fieldset.packq select, fieldset.packq input { display:block; margin:2px 0 8px; }
   nav { display:flex; gap:4px; border-bottom:1px solid var(--line); margin:6px 0 0; }
   nav button { background:transparent; color:var(--muted); border-radius:8px 8px 0 0; padding:9px 14px; font-weight:600; border:1px solid transparent; border-bottom:0; margin-bottom:-1px; }
   nav button[aria-selected=true] { color:var(--text); background:var(--panel); border-color:var(--line); }
@@ -49,12 +53,28 @@
   dl.sum { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:8px 0; }
   dl.sum dt { color:var(--muted); } dl.sum dd { margin:0; }
   .hidden { display:none !important; }
+  /* Look around: the networks, the Stumps found (1.0.0-beta.60) */
+  .look { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-top:8px; }
+  .look h4 { margin:10px 0 4px; font-size:.9rem; color:var(--muted); font-weight:600; }
+  .look h4:first-child { margin-top:0; }
+  .nets { display:grid; gap:2px; }
+  .net { display:grid; grid-template-columns:1fr auto auto; gap:10px; align-items:center; padding:3px 8px; margin:0; border-radius:6px; cursor:pointer; font-weight:400; line-height:1.4; }
+  .net:hover { background:var(--bg); }
+  .net.on { background:var(--bg); outline:1px solid var(--accent); }
+  .net .sig { font-family:ui-monospace,monospace; letter-spacing:-1px; color:var(--accent); }
+  .net .sig i { color:var(--line); font-style:normal; }
+  .net .lock { color:var(--muted); font-size:.85rem; width:3.2em; text-align:right; }
+  .stumps { width:100%; border-collapse:collapse; font-size:.92rem; }
+  .stumps td { padding:5px 6px; border-top:1px solid var(--line); vertical-align:middle; }
+  .stumps td.what { color:var(--muted); }
+  .stumps button { padding:5px 10px; font-size:.85rem; }
+  .look .line { margin:6px 0 0; }
   code { font-size:.92em; }
 </style>
 </head>
 <body>
 <h1>Arborist</h1>
-<p class="sub">Makes and looks after a Stump: a Freenove ESP32-S3-CAM on this computer's USB. Stump @@RELEASE@@ · MicroPython @@MICROPYTHON@@</p>
+<p class="sub">Makes and looks after a Stump: a Freenove ESP32-S3-CAM or an ESP32-WROVER on this computer's USB. Stump @@RELEASE@@ · MicroPython @@MICROPYTHON@@</p>
 
 <div class="card hidden" id="gate">
   <h2 class="err">This browser can't reach a board</h2>
@@ -67,6 +87,7 @@
   <button type="button" role="tab" data-tab="make" aria-selected="true">Make or update</button>
   <button type="button" role="tab" data-tab="settings" aria-selected="false">Settings</button>
   <button type="button" role="tab" data-tab="check" aria-selected="false">Check</button>
+  <button type="button" role="tab" data-tab="card" aria-selected="false">SD card</button>
 </nav>
 
 <!-- Make or update ---------------------------------------------------------- -->
@@ -74,7 +95,33 @@
   <p style="margin-top:0" class="hint">You need the board, a USB cable that carries data (not a charge-only one), and this page in Chrome or Edge.</p>
   <label class="choice"><input type="radio" name="mode" value="new" checked> <span><b>A new Stump</b><br><span class="hint">Erases the board and puts everything on it: about 5 minutes.</span></span></label>
   <label class="choice"><input type="radio" name="mode" value="update"> <span><b>Update a Stump</b> to @@RELEASE@@<br><span class="hint">Keeps its settings, its name on the mesh and what's on its card.</span></span></label>
+  <label class="choice"><input type="radio" name="mode" value="heltec"> <span><b>Set up a Heltec V3</b><br><span class="hint">Which Stump's Wi-Fi its LoRa radio joins: about 30 seconds. It must already run the RNode firmware.</span></span></label>
   <div id="make-slot"></div>
+  <div id="hel" class="hidden">
+    <label>It joins</label>
+    <label class="choice"><input type="radio" name="hel-where" value="stump" checked> <span>A Stump's own Wi-Fi <span class="hint">· the usual: the Heltec sits with its Stump</span></span></label>
+    <label class="choice"><input type="radio" name="hel-where" value="home"> <span>The home Wi-Fi <span class="hint">· the Stump finds it on the router</span></span></label>
+    <div id="hel-stump">
+      <label for="hel-ssid">The Stump's Wi-Fi name <span class="hint">· as set on the Stump</span></label>
+      <input type="text" id="hel-ssid" maxlength="32" autocomplete="off" spellcheck="false">
+      <label class="inline"><input type="checkbox" id="hel-ip"> Its address is shown in the name (“… 192.168.4.1”)</label>
+      <label for="hel-num">The Stump's number <span class="hint">· 2 to 254, its Wi-Fi is 192.168.&lt;number&gt;.1 (4 unless it was changed)</span></label>
+      <input type="number" id="hel-num" min="2" max="254" value="4" style="width:6em">
+    </div>
+    <div id="hel-home" class="hidden">
+      <label for="hel-hssid">The home Wi-Fi</label>
+      <input type="text" id="hel-hssid" maxlength="32" placeholder="Its name" autocomplete="off" spellcheck="false">
+      <div class="two">
+        <div><label for="hel-hpass">Its password</label><input type="password" id="hel-hpass" maxlength="32" autocomplete="new-password"></div>
+        <div><label for="hel-hpass2">Once more</label><input type="password" id="hel-hpass2" maxlength="32" autocomplete="new-password"></div>
+      </div>
+      <p class="hint" id="hel-hpass-match" aria-live="polite"></p>
+      <label for="hel-hip">The Heltec's address on it <span class="hint">· one the router doesn't hand out, often past .200: .222 for the first Heltec, .223 for the next</span></label>
+      <input type="text" id="hel-hip" placeholder="192.168.0.222" style="width:11em">
+    </div>
+    <p class="hint" id="hel-what" aria-live="polite"></p>
+    <p class="hint">Plug the Heltec itself into this computer (not the Stump), press the button and choose its port. Then put it back with the Stump: they find each other within a minute.</p>
+  </div>
   <p class="err" id="make-err"></p>
   <button type="button" id="make-go">Make my Stump</button>
 </section>
@@ -111,6 +158,34 @@
   </div>
 </section>
 
+<!-- SD card -------------------------------------------------------------------------- -->
+<section class="card hidden" id="tab-card">
+  <p style="margin-top:0">The Stump's SD card, through its USB. Copies over USB are slow, about 1 KB a second: each part below says how long. With a card reader, files go faster.</p>
+  <h3>What's on it</h3>
+  <button type="button" class="plain" id="card-read">Look at the card</button>
+  <dl class="sum hidden" id="card-sum"></dl>
+
+  <h3>Install a pack</h3>
+  <p class="hint">A pack's zip from the release (<code>tavern-pack-….zip</code>, <code>rnfs-pack-….zip</code>). Every file is checked against the pack's own hashes before anything is copied; it starts the next time the Stump does.</p>
+  <input type="file" id="card-pack" accept=".zip,application/zip">
+  <p class="hint" id="card-pack-info"></p>
+  <div id="card-pack-qs"></div>
+  <div class="row"><button type="button" class="plain" id="card-pack-go" disabled>Install it</button></div>
+
+  <h3>Fill the Tools page</h3>
+  <p class="hint">What visitors can download from the Stump with no internet: the Provisioner, the firmware zip and the FireFly app, with each section's description (<span id="card-tools-size">about 1.5 MB</span>: <span id="card-tools-time">25 to 30 minutes</span> over USB). Files already there are replaced.</p>
+  <div class="row"><button type="button" class="plain" id="card-tools-go">Fill it</button></div>
+
+  <h3>Wipe the card</h3>
+  <label class="choice"><input type="radio" name="wipe" value="shared" checked> <span><b>The shared files only</b><br><span class="hint">What visitors uploaded. The Tools page, packs' files and the rest stay.</span></span></label>
+  <label class="choice"><input type="radio" name="wipe" value="all"> <span><b>Everything on the card</b><br><span class="hint">The Stump makes its folders again when it starts. The Tools page and packs' files go too.</span></span></label>
+  <p class="hint">Its identity, settings and chat are on the board itself, never on the card: they stay either way.</p>
+  <label for="card-confirm">Type <code>WIPE</code> to confirm</label>
+  <input type="text" id="card-confirm" autocomplete="off" maxlength="8">
+  <div class="row"><button type="button" class="plain" id="card-wipe-go">Wipe it</button></div>
+  <p class="err" id="card-err"></p>
+</section>
+
 <!-- the settings form: shown in Make (a new Stump) or Settings -->
 <div id="form">
   <label for="f-name">Its name <span class="hint">· what people see on the mesh, 20 characters at most</span></label>
@@ -120,27 +195,44 @@
     <div><label for="f-pw">Admin password</label><input type="password" id="f-pw" maxlength="64"></div>
     <div><label for="f-pw2">Once more</label><input type="password" id="f-pw2" maxlength="64"></div>
   </div>
+  <p class="hint" id="f-pw-match" aria-live="polite"></p>
   <p class="hint" id="f-pw-hint">For its <code>/admin</code> page. Keep it somewhere.</p>
 
-  <label for="f-opw">BarKeep operator password <span class="hint">· optional</span></label>
-  <input type="password" id="f-opw" maxlength="64">
-  <p class="hint" id="f-opw-hint">Lets an operator edit BarKeep's replies from chat. Blank: editing off, and <code>/admin</code> uses the admin password above.</p>
+  <label class="inline"><input type="checkbox" id="f-same"> The same password for the fserv bot</label>
+  <div id="f-opw-box">
+    <div class="two">
+      <div><label for="f-opw">The fserv bot's password <span class="hint">· optional</span></label><input type="password" id="f-opw" maxlength="64"></div>
+      <div><label for="f-opw2">Once more</label><input type="password" id="f-opw2" maxlength="64"></div>
+    </div>
+    <p class="hint" id="f-opw-match" aria-live="polite"></p>
+  </div>
+  <p class="hint" id="f-opw-hint">Lets an operator edit the bot's replies from chat. Blank: editing off.</p>
 
   <label for="f-ssid">Home Wi-Fi <span class="hint">· optional</span></label>
   <div class="two">
-    <div><input type="text" id="f-ssid" maxlength="32" placeholder="Its name"></div>
-    <div><input type="password" id="f-wpass" maxlength="63" placeholder="Its password"></div>
+    <div><input type="text" id="f-ssid" maxlength="32" placeholder="Its name" autocomplete="off" spellcheck="false"></div>
+    <div><input type="password" id="f-wpass" maxlength="63" placeholder="Its password" autocomplete="new-password"></div>
   </div>
-  <p class="hint">Not needed: the Stump makes its own Wi-Fi. For a LoRa radio on the home Wi-Fi, or a chain that reaches it.</p>
+  <div class="row" style="margin-top:6px"><button type="button" class="plain small" id="f-look">Find networks and Stumps</button>
+    <span class="hint" id="f-look-hint">With the board: the networks it sees, and with one filled in, its password checked and the Stumps on it.</span></div>
+  <div id="f-look-out" class="look hidden"></div>
+  <p class="hint">Not needed: the Stump makes its own Wi-Fi. For a LoRa radio on the home Wi-Fi, or a chain that reaches it. This board only sees 2.4 GHz Wi-Fi.</p>
 
   <label>LoRa radio (a Heltec running RNode)</label>
   <label class="choice"><input type="radio" name="f-radio" value="none" checked> <span>None for now</span></label>
-  <label class="choice"><input type="radio" name="f-radio" value="ap"> <span>It joins this Stump's Wi-Fi <span class="hint" id="f-ap-addr">(at 192.168.4.2)</span></span></label>
-  <label class="choice"><input type="radio" name="f-radio" value="lan"> <span>It's on the home Wi-Fi, at <input type="text" id="f-hhost" placeholder="192.168.1.50" style="width:11em;padding:3px 6px"></span></label>
-  <p class="hint">The Heltec itself is set up with the Provisioner (<code>rnodeconf</code>); this page only does the CAM.</p>
+  <label class="choice"><input type="radio" name="f-radio" value="ap"> <span>It joins this Stump's Wi-Fi <span class="hint" id="f-ap-addr">(at 192.168.4.200)</span></span></label>
+  <label class="choice"><input type="radio" name="f-radio" value="lan"> <span>It's on the home Wi-Fi, at <input type="text" id="f-hhost" placeholder="192.168.0.222" style="width:11em;padding:3px 6px"></span></label>
+  <p class="hint" id="f-hhost-hint">On the home Wi-Fi each Heltec needs its own address, one the router doesn't hand out (often past .200): .222 for the first, .223 for the next, and so on. Give the Heltec the same one in its own setup.</p>
+  <div id="f-heltec-wifi" class="hidden">
+    <label>The Heltec's Wi-Fi <span class="hint">· which Wi-Fi it joins, at which address</span></label>
+    <p class="hint" id="f-hw-what"></p>
+    <div class="row" style="margin-top:0"><button type="button" class="plain small" id="f-hw-go">Set up the Heltec over USB</button></div>
+    <p class="hint">Plug the Heltec itself into this computer (not the Stump) and press the button. It must already run the RNode firmware (the Provisioner flashes it once). Then put it back with the Stump.</p>
+  </div>
+  <p class="hint hidden" id="f-heltec-next">After the Stump is made, set up its Heltec: choose “Set up a Heltec V3” above. It's filled in from this Stump.</p>
 
   <div id="f-radio-params" class="hidden">
-    <label>Radio settings <span class="hint">· the CAM sets these on the Heltec</span></label>
+    <label>Radio settings <span class="hint">· the Stump sets these on the Heltec</span></label>
     <div class="two">
       <div><label for="f-freq" class="hint">Frequency (MHz)</label><input type="text" id="f-freq" inputmode="decimal" value="868.8"></div>
       <div><label for="f-bw" class="hint">Bandwidth (kHz)</label><select id="f-bw"></select></div>
@@ -165,31 +257,53 @@
       <div><label for="f-mode">Who may come in</label><select id="f-mode"><option value="open">Anyone</option><option value="hybrid">Anyone; some rooms for verified people</option><option value="mandatory">Verified people only</option></select></div>
     </div>
     <div class="two">
+      <div><label for="f-lang">Its language <span class="hint">· for visitors who haven't picked one, and the bot's posts; anyone can pick their own</span></label><select id="f-lang"><option value="fr">Français</option><option value="en">English</option><option value="es">Español</option></select></div>
+    </div>
+    <div class="two">
       <div><label for="f-bot">The bot's name</label><input type="text" id="f-bot" maxlength="24" value="BarKeep"></div>
       <div><label for="f-hotspot">Its Wi-Fi's name <span class="hint">· blank: @@SSID@@</span></label><input type="text" id="f-hotspot" maxlength="32"></div>
     </div>
+    <label class="inline"><input type="checkbox" id="f-hotspot-ip"> Show its address in the Wi-Fi's name, so people know where to go if no page opens</label>
+    <p class="hint" id="f-hotspot-count" aria-live="polite"></p>
+    <label for="f-subnet">Its number <span class="hint">· 2 to 254: its Wi-Fi's address is 192.168.&lt;number&gt;.1</span></label>
+    <div class="row" style="margin-top:0"><input type="number" id="f-subnet" min="2" max="254" value="4" style="width:7em">
+      <span class="hint" id="f-subnet-addr"></span></div>
+    <p class="hint">4 suits most. Pick another if your home network already uses 192.168.4.something.</p>
+    <p class="warn hidden" id="f-heltec-pair" aria-live="polite"></p>
     <label for="f-greet">Greeting <span class="hint">· sent once to each new person on the mesh; blank: none</span></label>
     <input type="text" id="f-greet" maxlength="200">
 
-    <h3>A chain of Stumps <span class="hint">· linked over Wi-Fi, files go between them</span></h3>
-    <label class="choice"><input type="radio" name="f-chain" value="none" checked> <span>Not in a chain</span></label>
+    <h3>A chain of Stumps <span class="hint">· optional</span></h3>
+    <p class="hint">A chain links several Stumps over Wi-Fi, so their #wifi-mesh chat, their shared rooms and their files go between them.
+      <b>With one Stump, leave it on “Not in a chain”:</b> nothing else is needed, and the Stump works fully on its own.
+      You can make it part of a chain later, from the Settings tab, without losing its name, its chat or its files.</p>
+    <label class="choice"><input type="radio" name="f-chain" value="none" checked> <span>Not in a chain <span class="hint">· a Stump on its own</span></span></label>
     <label class="choice"><input type="radio" name="f-chain" value="first"> <span>The first Stump (the others join it)</span></label>
-    <label class="choice"><input type="radio" name="f-chain" value="member"> <span>It joins another Stump's Wi-Fi</span></label>
+    <label class="choice"><input type="radio" name="f-chain" value="lan"> <span>It joins the first Stump over the home Wi-Fi <span class="hint">· the router: like your other Stumps</span></span></label>
+    <label class="choice"><input type="radio" name="f-chain" value="member"> <span>It joins another Stump's Wi-Fi <span class="hint">· no router: its hotspot</span></span></label>
     <div id="f-chain-first" class="hidden">
       <label for="f-channel">The chain's Wi-Fi channel <span class="hint">· 1 to 13; 1, 6 and 11 don't overlap</span></label>
       <input type="number" id="f-channel" min="1" max="13" value="11" style="width:7em">
+      <p class="hint">With the home Wi-Fi above and a chain secret, the others can also join it over the router.</p>
+    </div>
+    <div id="f-chain-lan" class="hidden">
+      <label for="f-parent">The first Stump's address on the home Wi-Fi <span class="hint">· its "On the Wi-Fi" address, like 192.168.0.173</span></label>
+      <div class="row" style="margin-top:0"><input type="text" id="f-parent" maxlength="15" placeholder="192.168.0.173" style="width:11em">
+        <button type="button" class="plain small" id="f-find-first">Find it on the network</button></div>
+      <p class="hint err" id="f-find-err"></p>
+      <p class="hint">It stays on the home Wi-Fi above and links to the first Stump there; if the router gives the first Stump another address, it finds it again.</p>
     </div>
     <div id="f-chain-member" class="hidden">
       <div class="two">
         <div><label for="f-up">The Stump it joins: its Wi-Fi</label><input type="text" id="f-up" maxlength="32" value="@@SSID@@"></div>
         <div><label for="f-uppass">Its password <span class="hint">· blank if open</span></label><input type="password" id="f-uppass" maxlength="63"></div>
       </div>
-      <label for="f-subnet">This Stump's number <span class="hint">· 5 to 254, a different one on each; its Wi-Fi is 192.168.&lt;number&gt;.1</span></label>
-      <input type="number" id="f-subnet" min="5" max="254" value="5" style="width:7em">
     </div>
+    <p class="hint hidden" id="f-chain-number">Each Stump of a chain needs its own number (set above, with its Wi-Fi's name), different from the Stump it joins and from every other one in the chain.</p>
     <div id="f-chain-secret" class="hidden">
       <label for="f-secret">Chain secret <span class="hint">· the same on every Stump of the chain: note it down</span></label>
       <div class="row" style="margin-top:0"><input type="text" id="f-secret" maxlength="64" style="flex:1"><button type="button" class="plain small" id="f-newsecret">New one</button></div>
+      <p class="hint" id="f-secret-hint"></p>
     </div>
   </details>
 </div>
@@ -208,11 +322,13 @@
 </div>
 
 <details class="card"><summary>About this page</summary>
-<p>Everything is in this one file: nothing is downloaded or sent anywhere. It holds the Stump @@RELEASE@@, MicroPython @@MICROPYTHON@@ (MIT licence, micropython.org) for the ESP32-S3 with octal PSRAM, and esptool-js (Apache-2.0, Espressif), which writes it. Each file's SHA-256 is checked on the board after it's copied. Settings are written by the Stump's own <code>settings.py</code>, as from <code>/admin</code>.</p>
+<p>Everything is in this one file: nothing is downloaded or sent anywhere. It holds the Stump @@RELEASE@@: its images for the ESP32-S3-CAM and the ESP32-WROVER (MicroPython @@MICROPYTHON@@, MIT licence, micropython.org, with the Stump built in) when the release has them, the Stump's files, MicroPython for the ESP32-S3 with octal PSRAM, and esptool-js (Apache-2.0, Espressif), which writes them. Each file's SHA-256 is checked on the board after it's copied. Settings are written by the Stump's own <code>settings.py</code>, as from <code>/admin</code>.</p>
+<p>The Heltec's Wi-Fi is set up by sending the RNode firmware its documented serial commands (KISS frames). This page contains none of the RNode firmware (GPLv3, Mark Qvist / unsigned.io) nor of <code>rnodeconf</code> (Reticulum License): the Heltec must already run that firmware, flashed once with the Provisioner.</p>
 <details><summary>esptool-js licence</summary><pre>@@ESPTOOL_LICENSE@@</pre></details>
 </details>
 
 <script type="application/octet-stream" id="payload">@@PAYLOAD@@</script>
+<script type="application/octet-stream" id="images">@@IMAGES@@</script>
 <script type="module">/*@@ESPTOOL@@*/</script>
 <script>/*@@REPL@@*/</script>
 <script>
@@ -238,7 +354,7 @@ function showTab(t) {
   if (BUSY) return;
   TAB = t;
   qa("nav button").forEach(function (b) { b.setAttribute("aria-selected", b.dataset.tab === t ? "true" : "false"); });
-  ["make", "settings", "check"].forEach(function (x) { $("tab-" + x).classList.toggle("hidden", x !== t); });
+  ["make", "settings", "check", "card"].forEach(function (x) { $("tab-" + x).classList.toggle("hidden", x !== t); });
   placeForm();
 }
 qa("nav button").forEach(function (b) { b.onclick = function () { showTab(b.dataset.tab); }; });
@@ -257,17 +373,190 @@ function placeForm() {
     $("set-slot").appendChild(f); f.classList.remove("hidden");
   }
   else f.classList.add("hidden");
-  $("make-go").textContent = mode() === "update" ? "Update my Stump" : "Make my Stump";
+  $("hel").classList.toggle("hidden", !(TAB === "make" && mode() === "heltec"));
+  $("make-go").textContent = mode() === "update" ? "Update my Stump" : mode() === "heltec" ? "Set up the Heltec" : "Make my Stump";
+  if (mode() === "heltec") helView();
 }
 qa("input[name=mode]").forEach(function (r) { r.onchange = placeForm; });
 function chainView() {
   var c = val("f-chain");
   $("f-chain-first").classList.toggle("hidden", c !== "first");
+  $("f-chain-lan").classList.toggle("hidden", c !== "lan");
   $("f-chain-member").classList.toggle("hidden", c !== "member");
+  $("f-chain-number").classList.toggle("hidden", c === "none");
   $("f-chain-secret").classList.toggle("hidden", c === "none");
-  if (c !== "none" && !$("f-secret").value) $("f-secret").value = R.randomSecret();
-  $("f-ap-addr").textContent = "(at 192.168." + (c === "member" ? ($("f-subnet").value || "5") : "4") + ".2)";
+  // A member over the router types the first Stump's secret; the others get one made.
+  if ((c === "first" || c === "member") && !$("f-secret").value) $("f-secret").value = R.randomSecret();
+  var n = $("f-subnet").value || "4";
+  $("f-ap-addr").textContent = "(at 192.168." + n + "." + R.HELTEC_ON_HOTSPOT + ")";
+  heltecSuggest();
 }
+// A Heltec on the home Wi-Fi: .222 on the home network, when the page
+// knows it (the first Stump's address), filled in only while the field is
+// blank -- it can't see which addresses are taken: the hint says to give
+// each Heltec the next one.
+function heltecSuggest() {
+  var p = $("f-parent").value.trim(), m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(p);
+  $("f-hhost").placeholder = (m ? m[1] : "192.168.0") + "." + R.HELTEC_FIRST;
+}
+// Typed twice: said as they're typed whether the two match (1.0.0-beta.64),
+// not only when Make or Save is pressed.
+function pairCheck(a, b, out, min) {
+  var x = $(a).value, y = $(b).value, el = $(out), bad = false;
+  if (!x && !y) { el.textContent = ""; el.className = "hint"; }
+  else if (!y) { el.textContent = "Type it once more on the right."; el.className = "hint"; }
+  else if (x === y) {
+    if (x.length < min) { el.textContent = "The same, but " + min + " characters at least."; el.className = "warn"; }
+    else { el.textContent = "✓ The two are the same."; el.className = "ok"; }
+  } else if (x.indexOf(y) === 0) { el.textContent = "So far so good…"; el.className = "hint"; }
+  else { el.textContent = "✗ Not the same."; el.className = "err"; bad = true; }
+  $(b).classList.toggle("mismatch", bad);
+  return !bad;
+}
+function pwChecks() { pairCheck("f-pw", "f-pw2", "f-pw-match", 4); pairCheck("f-opw", "f-opw2", "f-opw-match", 4); }
+["f-pw", "f-pw2", "f-opw", "f-opw2"].forEach(function (id) { $(id).addEventListener("input", pwChecks); });
+// The Wi-Fi's name as phones will see it, counted as it's typed (32 at
+// most, the address included when it's shown).
+function heltecPairText(br) {
+  return "Its Heltec joins this Stump's Wi-Fi by its name and number, so changing " + br.join(", ") +
+         " stops the radio until the Heltec is set up again. Save the Stump first, then the Heltec: the button below, or " +
+         "\u201cSet up a Heltec V3\u201d in Make or update (filled in from this Stump).";
+}
+// The Heltec's Wi-Fi, from the form: this Stump's own (by its name as
+// phones see it, open, at 192.168.<number>.200), or the home Wi-Fi at the
+// address typed for it.
+function heltecTarget() {
+  var r = val("f-radio"), sub = +$("f-subnet").value || 4;
+  if (r === "ap") return { ssid: R.hotspotName($("f-hotspot").value || SSID, $("f-hotspot-ip").checked, sub).name, psk: "",
+                           ip: "192.168." + sub + "." + R.HELTEC_ON_HOTSPOT, nm: "255.255.255.0", where: "this Stump's Wi-Fi" };
+  if (r === "lan") return { ssid: $("f-ssid").value.trim(), psk: $("f-wpass").value, ip: $("f-hhost").value.trim(), nm: "255.255.255.0",
+                            where: "the home Wi-Fi" };
+  return null;
+}
+// A new Stump: its Heltec comes after ("Set up a Heltec V3"), only said.
+// Settings: the button only once something the Heltec joins by has changed.
+function heltecWifiView() {
+  var t = heltecTarget(), editing = TAB === "settings" && !!EDITING, need = false;
+  if (t && editing) {
+    if (val("f-radio") === "ap") need = EDITING.radio !== "ap" || R.heltecPairBreaks(EDITING, answers(EDITING), SSID).length > 0;
+    else need = EDITING.radio !== "lan" || $("f-ssid").value.trim() !== (EDITING.ssid || "") || !!$("f-wpass").value ||
+                $("f-hhost").value.trim() !== (EDITING.hhost || "");
+  }
+  $("f-heltec-wifi").classList.toggle("hidden", !need);
+  $("f-heltec-next").classList.toggle("hidden", !(t && !editing));
+  if (!need) return;
+  $("f-hw-what").textContent = t.ssid ? "It joins " + t.where + ", \u201c" + t.ssid + "\u201d" + (t.psk ? " (with its password)" : val("f-radio") === "ap" ? " (open)" : "") +
+                                        ", at " + (t.ip || "\u2026") + "."
+                                      : "Fill in the home Wi-Fi above first.";
+}
+// "Set up a Heltec V3" (Make or update): which Wi-Fi, from its own short
+// form, filled in from the last Stump this page made or read.
+var LAST_STUMP = null;      // {hotspot, ip, subnet, ssid}
+function helTarget() {
+  var sub = +$("hel-num").value;
+  if ($("hel-num").value.trim() === "" ) sub = 4;
+  if (val("hel-where") === "stump") {
+    if (!(sub >= 2 && sub <= 254) || String(sub) !== String(+$("hel-num").value || 4)) return { error: "The Stump's number: 2 to 254." };
+    var hn = R.hotspotName($("hel-ssid").value.trim() || SSID, $("hel-ip").checked, sub);
+    return { own: true, ssid: hn.name, psk: "", ip: "192.168." + sub + "." + R.HELTEC_ON_HOTSPOT, nm: "255.255.255.0",
+             where: "the Stump's Wi-Fi", tooLong: hn.over > 0 };
+  }
+  if (!pairCheck("hel-hpass", "hel-hpass2", "hel-hpass-match", 8)) return { error: "The two passwords aren't the same." };
+  return { own: true, ssid: $("hel-hssid").value.trim(), psk: $("hel-hpass").value, ip: $("hel-hip").value.trim(), nm: "255.255.255.0",
+           where: "the home Wi-Fi" };
+}
+function helView() {
+  var home = val("hel-where") === "home";
+  $("hel-stump").classList.toggle("hidden", home);
+  $("hel-home").classList.toggle("hidden", !home);
+  if (!$("hel-ssid").value) $("hel-ssid").placeholder = SSID;
+  pairCheck("hel-hpass", "hel-hpass2", "hel-hpass-match", 8);
+  var t = helTarget(), el = $("hel-what");
+  if (t.error) { el.textContent = t.error; el.className = "err"; return; }
+  if (!t.ssid) { el.textContent = "Fill in the home Wi-Fi's name."; el.className = "hint"; return; }
+  el.textContent = "It joins " + t.where + ", \u201c" + t.ssid + "\u201d" + (t.psk ? " (with its password)" : " (open)") + ", at " + (t.ip || "\u2026") + "." +
+                   (t.tooLong ? " That name is over 32 characters with the address: check it on the Stump." : "");
+  el.className = t.tooLong ? "warn" : "hint";
+}
+// The last Stump made or read here: its Wi-Fi offered for its Heltec.
+function rememberStump(v) {
+  LAST_STUMP = { hotspot: v.SSID_NAME || "", ip: !!v.SSID_INCLUDE_IP, subnet: v.CHAIN_SUBNET || 4, ssid: v.WIFI_SSID || "" };
+  $("hel-ssid").value = LAST_STUMP.hotspot; $("hel-ip").checked = LAST_STUMP.ip; $("hel-num").value = LAST_STUMP.subnet;
+  if (LAST_STUMP.ssid && !$("hel-hssid").value) $("hel-hssid").value = LAST_STUMP.ssid;
+}
+qa("input[name=hel-where]").forEach(function (r) { r.addEventListener("change", helView); });
+["hel-ssid", "hel-num", "hel-hssid", "hel-hpass", "hel-hpass2", "hel-hip"].forEach(function (id) { $(id).addEventListener("input", helView); });
+$("hel-ip").addEventListener("change", helView);
+// Sets up the Heltec's Wi-Fi over USB: its own port, the RNode's serial
+// commands (repl.js heltecSetWifi), read back, then it restarts.
+async function heltecWifi(t) {
+  var errId = TAB === "settings" ? "set-err" : "make-err";
+  t = t || heltecTarget();
+  if (!t) return false;
+  if (t.error) { $(errId).textContent = t.error; return false; }
+  if (!t.own && val("f-radio") === "lan" && !t.psk && EDITING && EDITING.hasWifiPass) {
+    $(errId).textContent = "Type the home Wi-Fi's password above: the Heltec needs it too (the Stump's isn't read back)."; return false;
+  }
+  var plan = R.heltecWifiPlan(t);
+  if (plan.error) { $(errId).textContent = plan.error; return false; }
+  if (!confirm("Plug the Heltec (not the Stump) into this computer by USB now, then choose its port.")) return false;
+  steps("Setting up the Heltec's Wi-Fi", ["Choose the Heltec", "Connect", "Write its Wi-Fi and check it", "Restart it"]);
+  step(0);
+  var hp = await navigator.serial.requestPort(), kr = new R.KissReader(), w = null, rd = null;
+  step(1);
+  try {
+    await hp.open({ baudRate: 115200 });
+  } catch (e) {
+    throw new Error(/already open/i.test(e.message) ? "That port is already open here: is it the Stump? Choose the Heltec." : PORT_BUSY);
+  }
+  try {
+    w = hp.writable.getWriter(); rd = hp.readable.getReader();
+    (async function () { try { for (;;) { var x = await rd.read(); if (x.done) break; kr.feed(x.value); } } catch (e) {} })();
+    step(2);
+    var r = await R.heltecSetWifi({ write: function (u8) { return w.write(u8); }, reader: kr, sleep: R.sleep }, plan, log);
+    if (!r.ok) throw new Error("The Heltec didn't keep the settings (it has \u201c" + (r.after.ssid || "") + "\u201d at " + (r.after.ip || "no address") +
+                               "). Unplug it, plug it in again, and try once more.");
+    step(3);
+    await R.sleep(500);
+    done("");
+    $("result").appendChild(para("The Heltec joins \u201c" + plan.ssid + "\u201d" + (plan.open ? " (open)" : "") + " at " + plan.ip +
+      ", and restarted with it" + (r.fw ? " (RNode firmware " + r.fw + ")" : "") + ". It had \u201c" + (r.before.ssid || "nothing") +
+      "\u201d" + (r.before.ip ? " at " + r.before.ip : "") + ". Put it back with the Stump: they find each other within a minute."));
+    return true;
+  } finally {
+    try { if (rd) { await rd.cancel(); rd.releaseLock(); } } catch (e) {}
+    try { if (w) w.releaseLock(); } catch (e) {}
+    try { await hp.close(); } catch (e) {}
+  }
+}
+function hotspotView() {
+  var br = TAB === "settings" && EDITING ? R.heltecPairBreaks(EDITING, answers(EDITING), SSID) : [];
+  $("f-heltec-pair").classList.toggle("hidden", !br.length);
+  $("f-heltec-pair").textContent = br.length ? "⚠ " + heltecPairText(br) : "";
+  var sub = +$("f-subnet").value || 4;
+  $("f-subnet-addr").textContent = (sub >= 2 && sub <= 254) ? "its Wi-Fi: 192.168." + sub + ".1" : "2 to 254";
+  $("f-subnet-addr").className = (sub >= 2 && sub <= 254) ? "hint" : "err";
+  if ($("f-ap-addr")) $("f-ap-addr").textContent = "(at 192.168." + sub + "." + R.HELTEC_ON_HOTSPOT + ")";
+  var n = R.hotspotName($("f-hotspot").value || SSID, $("f-hotspot-ip").checked, sub), el = $("f-hotspot-count");
+  if (n.over > 0) { el.textContent = "“" + n.name + "”: " + n.over + " character" + (n.over === 1 ? "" : "s") + " too long (32 at most). Shorten the name, or untick the address."; el.className = "err"; }
+  else { el.textContent = "Phones will see “" + n.name + "” · " + (32 - n.length) + " character" + (32 - n.length === 1 ? "" : "s") + " left"; el.className = "hint"; }
+  $("f-hotspot").classList.toggle("mismatch", n.over > 0);
+}
+["f-hotspot", "f-subnet"].forEach(function (id) { $(id).addEventListener("input", hotspotView); });
+$("f-hotspot-ip").addEventListener("change", hotspotView);
+hotspotView();
+qa("input[name=f-chain]").forEach(function (r) { r.addEventListener("change", hotspotView); });
+qa("input[name=f-radio]").forEach(function (r) { r.addEventListener("change", hotspotView); r.addEventListener("change", heltecWifiView); });
+["f-hotspot", "f-subnet", "f-ssid", "f-wpass", "f-hhost"].forEach(function (id) { $(id).addEventListener("input", heltecWifiView); });
+$("f-hotspot-ip").addEventListener("change", heltecWifiView);
+function sameView() {
+  var same = $("f-same").checked;
+  $("f-opw-box").classList.toggle("hidden", same);
+  $("f-opw-hint").textContent = same ? "The fserv bot's password: the admin one (lets an operator edit the bot's replies from chat)."
+    : "Lets an operator edit the bot's replies from chat. Blank: editing off.";
+}
+$("f-same").onchange = sameView;
+$("f-parent").oninput = heltecSuggest;
 qa("input[name=f-chain]").forEach(function (r) { r.onchange = chainView; });
 $("f-subnet").oninput = chainView;
 $("f-newsecret").onclick = function () { $("f-secret").value = R.randomSecret(); };
@@ -281,7 +570,14 @@ $("f-hhost").onfocus = function () { setVal("f-radio", "lan"); radioView(); };
   for (var c = 5; c <= 8; c++) opt("f-cr", c, "4/" + c, c === 5);
 })();
 function radioView() { $("f-radio-params").classList.toggle("hidden", val("f-radio") === "none"); }
-qa("input[name=f-radio]").forEach(function (r) { r.onchange = radioView; });
+qa("input[name=f-radio]").forEach(function (r) {
+  r.onchange = function () {
+    // On the home Wi-Fi: the suggested address filled in, to edit (the next
+    // Heltec takes the next one: the page can't see which are taken).
+    if (val("f-radio") === "lan" && !$("f-hhost").value) $("f-hhost").value = $("f-hhost").placeholder;
+    radioView();
+  };
+});
 function fillRadio(a) {
   a = a || R.radioAnswers(null);
   $("f-freq").value = a.freqMhz; $("f-bw").value = a.bandwidth; $("f-sf").value = a.sf; $("f-cr").value = a.cr; $("f-txp").value = a.txpower;
@@ -292,20 +588,22 @@ function formFor(a) {
   if (!a) {
     if ($("form").dataset.filled === "edit") {          // from a Stump's settings back to a new one: its defaults
       $("f-name").value = "Stump"; $("f-bot").value = "BarKeep"; $("f-greet").value = ""; $("f-ssid").value = "";
-      $("f-hhost").value = ""; setVal("f-radio", "none"); setVal("f-chain", "none"); $("f-hotspot").value = "";
+      $("f-hhost").value = ""; setVal("f-radio", "none"); setVal("f-chain", "none"); $("f-hotspot").value = ""; $("f-hotspot-ip").checked = false;
       qa("input[name=f-feat]").forEach(function (c) { c.checked = c.value !== "about"; });
-      $("f-theme").value = "paper"; $("f-mode").value = "open"; $("f-channel").value = 11; $("f-up").value = SSID;
-      $("f-uppass").value = ""; $("f-subnet").value = 5; $("f-secret").value = ""; $("f-more").open = false;
+      $("f-theme").value = "paper"; $("f-lang").value = "fr"; $("f-mode").value = "open"; $("f-channel").value = 11; $("f-up").value = SSID;
+      $("f-uppass").value = ""; $("f-subnet").value = 4; $("f-secret").value = ""; $("f-more").open = false;
+      $("f-parent").value = "";
       fillRadio(null);
     }
     if ($("form").dataset.filled !== "new") {
       $("form").dataset.filled = "new";
-      ["f-pw", "f-pw2", "f-opw", "f-wpass"].forEach(function (id) { $(id).value = ""; $(id).placeholder = ""; });
+      ["f-pw", "f-pw2", "f-opw", "f-opw2", "f-wpass"].forEach(function (id) { $(id).value = ""; $(id).placeholder = ""; });
+      pwChecks();
+      $("f-same").checked = true;            // the Provisioner's default: the same for the bot
     }
-    $("f-pw-hint").textContent = "Unlocks /admin. Blank: /admin uses the BarKeep password below.";
-    $("f-opw-hint").textContent = "Lets an operator edit BarKeep's replies from chat. Blank: editing off.";
+    $("f-pw-hint").textContent = "Unlocks /admin (needed). Keep it somewhere.";
     $("f-wpass").placeholder = "Its password";
-    chainView(); radioView();
+    chainView(); radioView(); sameView(); hotspotView(); heltecWifiView();
     return;
   }
   $("form").dataset.filled = "edit";
@@ -313,34 +611,38 @@ function formFor(a) {
   $("f-ssid").value = a.ssid; $("f-hhost").value = a.hhost; setVal("f-radio", a.radio);
   qa("input[name=f-feat]").forEach(function (c) { c.checked = a.features.indexOf(c.value) >= 0; });
   $("f-theme").value = R.THEMES.indexOf(a.theme) >= 0 ? a.theme : "paper";
+  $("f-lang").value = R.LANGS.indexOf(a.lang) >= 0 ? a.lang : "fr";
   $("f-mode").value = R.MODES.indexOf(a.mode) >= 0 ? a.mode : "open";
-  $("f-hotspot").value = a.hotspot; setVal("f-chain", a.chain);
+  $("f-hotspot").value = a.hotspot; $("f-hotspot-ip").checked = !!a.hotspotIp; setVal("f-chain", a.chain);
   $("f-channel").value = a.channel; $("f-up").value = a.upSsid || SSID; $("f-uppass").value = a.upPass;
-  $("f-subnet").value = a.subnet; $("f-secret").value = a.secret;
-  ["f-pw", "f-pw2", "f-opw", "f-wpass"].forEach(function (id) { $(id).value = ""; });
+  $("f-subnet").value = a.subnet; $("f-secret").value = a.secret; $("f-parent").value = a.parentIp || "";
+  ["f-pw", "f-pw2", "f-opw", "f-opw2", "f-wpass"].forEach(function (id) { $(id).value = ""; });
+  pwChecks();
+  $("f-same").checked = false;
   $("f-pw").placeholder = $("f-pw2").placeholder = a.hasPw ? "unchanged" : "";
   $("f-pw-hint").textContent = a.hasPw ? "Blank: the admin password stays as it is."
-    : "It has none yet — give it one, or set the BarKeep password for /admin to reuse.";
-  $("f-opw").placeholder = a.hasOpPw ? "unchanged" : "";
-  $("f-opw-hint").textContent = a.hasOpPw ? "Blank: the BarKeep password stays as it is."
-    : "Lets an operator edit BarKeep's replies from chat. Blank: editing off.";
+    : "It has none yet: give it one.";
+  $("f-opw").placeholder = $("f-opw2").placeholder = a.hasOpPw ? "unchanged" : "";
+  sameView();
+  if (!$("f-same").checked) $("f-opw-hint").textContent = a.hasOpPw ? "Blank: the fserv bot's password stays as it is."
+    : "Lets an operator edit the bot's replies from chat. Blank: editing off.";
   $("f-wpass").placeholder = a.hasWifiPass ? "unchanged" : "Its password";
   fillRadio(a.radioAnswers);
   if (a.chain !== "none" || a.hotspot || a.mode !== "open" || a.greeting) $("f-more").open = true;
-  chainView(); radioView();
+  chainView(); radioView(); hotspotView(); heltecWifiView();
 }
 function answers(editing) {
   return {
     name: $("f-name").value, bot: $("f-bot").value, greeting: $("f-greet").value,
-    pw: $("f-pw").value, pw2: $("f-pw2").value, opw: $("f-opw").value,
+    pw: $("f-pw").value, pw2: $("f-pw2").value, opw: $("f-opw").value, opw2: $("f-opw2").value, samePw: $("f-same").checked,
     hasPw: !!(editing && editing.hasPw), hasOpPw: !!(editing && editing.hasOpPw), requireAdmin: !editing,
     ssid: $("f-ssid").value, wpass: $("f-wpass").value, keepWifiPass: !!(editing && editing.hasWifiPass),
     radio: val("f-radio"), hhost: $("f-hhost").value,
     freqMhz: $("f-freq").value, bandwidth: $("f-bw").value, sf: $("f-sf").value, cr: $("f-cr").value, txpower: $("f-txp").value,
     features: qa("input[name=f-feat]:checked").map(function (c) { return c.value; }),
-    theme: $("f-theme").value, mode: $("f-mode").value, hotspot: $("f-hotspot").value,
+    theme: $("f-theme").value, lang: $("f-lang").value, mode: $("f-mode").value, hotspot: $("f-hotspot").value, hotspotIp: $("f-hotspot-ip").checked, defaultSsid: SSID,
     chain: val("f-chain"), channel: $("f-channel").value, upSsid: $("f-up").value, upPass: $("f-uppass").value,
-    subnet: $("f-subnet").value, secret: $("f-secret").value
+    subnet: $("f-subnet").value, secret: $("f-secret").value, parentIp: $("f-parent").value
   };
 }
 
@@ -396,6 +698,26 @@ async function payload() {
   return PAYLOAD;
 }
 
+// The Stump images (MicroPython with the Stump built in, 1.0.0-beta.57), in
+// their own block: {head: {release, partitions, offsets}, files: {"s3cam.bin",
+// "wrover.bin"}}, or none (a page built without them: plain MicroPython and
+// the files, the CAM only).
+var IMAGES = null;
+async function images() {
+  if (IMAGES) return IMAGES;
+  var t = $("images").textContent.trim();
+  if (!t) { IMAGES = { head: {}, files: {} }; return IMAGES; }
+  var s = atob(t), u = new Uint8Array(s.length);
+  for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  var raw = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  var n = raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24);
+  var head = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + n))), body = raw.subarray(4 + n);
+  var files = {};
+  head.files.forEach(function (f) { files[f[0]] = { data: body.subarray(f[1], f[1] + f[2]), sha256: f[3] }; });
+  IMAGES = { head: head, files: files };
+  return IMAGES;
+}
+
 // -- the serial port ----------------------------------------------------------------
 var port = null, reader = null, writer = null, CURRENT = null;
 async function choosePort() {
@@ -424,6 +746,9 @@ function waitClick(text) {
 // The port at 115200, the board's REPL on it. After a reset a board on its
 // own USB (no USB-serial chip) comes back as a new port: the same one is
 // looked for, else the person picks it again.
+var PORT_BUSY = "The board's port is held by another program: a screen session (in its window: Ctrl-A, then K, then y), " +
+                "the Provisioner, the Arduino IDE or another tab with this page. Close it, then start again.";
+var REOPENING = false;       // opening again after a restart (the S3-CAM's own USB comes back as a new port)
 async function openRepl(onText) {
   var info = port.getInfo ? port.getInfo() : {};
   for (var i = 0; ; i++) {
@@ -431,6 +756,9 @@ async function openRepl(onText) {
     catch (e) {
       if (/already open/i.test(e.message)) break;
       if (i < 12) { await R.sleep(500); continue; }
+      // Still plugged in (the browser still lists it) but it won't open:
+      // another program has it.
+      if ((await navigator.serial.getPorts()).indexOf(port) >= 0 && i === 12 && !REOPENING) throw new Error(PORT_BUSY);
       var same = (await navigator.serial.getPorts()).filter(function (p) {
         var x = p.getInfo ? p.getInfo() : {};
         return p !== port && x.usbVendorId === info.usbVendorId && x.usbProductId === info.usbProductId;
@@ -464,8 +792,11 @@ async function openRepl(onText) {
 }
 // The REPL, the board ready for it (it restarts when the port opens): a
 // running Stump stopped, its watchdog quieted, a clean interpreter.
+// What the board says while it starts, when a setup listens (LISTEN.on).
+var LISTEN = { on: false, text: "" };
+function bootHeard(t) { if (LISTEN.on) LISTEN.text += t; }
 async function readyRepl() {
-  var repl = await openRepl(), until = Date.now() + 40000, last;
+  var repl = await openRepl(bootHeard), until = Date.now() + 40000, last;
   await R.sleep(1500);
   while (Date.now() < until) {
     try { await R.prepare(repl, 4000); return repl; }
@@ -477,8 +808,284 @@ async function hasStump(repl) {
   return /YES/.test(await repl.run("import os\ntry:\n os.stat('config.py')\n print('YES')\nexcept OSError:\n print('NO')\n"));
 }
 
-// -- MicroPython ------------------------------------------------------------------
-async function flashMicroPython(P) {
+// -- looking around with the board (1.0.0-beta.60) -------------------------------
+// The board scans the Wi-Fi, and with a network chosen joins it (the
+// password checked) and finds the Stumps there: the page then offers the
+// first Stump's address, a free number and a free Heltec address, and the
+// chain secret when this browser knows it. A blank board, for a new Stump,
+// gets the Stump image first (it has to have something to look with); Make
+// then doesn't write it again.
+var LOOKED = null;           // {stumps, offers, home} from the last look
+var IMAGED = null;           // the port a new Stump's image was written on, by Look
+var PICKED_ROOT = null;      // the first Stump chosen from what Look found
+// Chain secrets this browser has seen (made or read), by chain id: offered
+// back when the board finds that chain's first Stump. Only in this
+// browser's storage.
+function secrets() { try { return JSON.parse(localStorage.getItem("arborist.secrets") || "{}"); } catch (e) { return {}; } }
+async function rememberSecret(secret) {
+  if (!secret) return;
+  try { var m = secrets(); m[await R.chainIdOf(secret)] = secret; localStorage.setItem("arborist.secrets", JSON.stringify(m)); } catch (e) {}
+}
+async function lookIt() {
+  var fresh = mode() !== "update" && !EDITING;
+  steps("Looking around with the board", ["Choose the board", "Connect", "The Wi-Fi networks", "The Stumps", "Done with the board"]);
+  step(0); await choosePort();
+  step(1);
+  var repl;
+  try { repl = await readyRepl(); }
+  catch (e) {
+    if (!fresh) throw e;
+    // Nothing that answers on it yet: the Stump image first.
+    await closePort();
+    if (!confirm("This board has nothing to look with yet. Write the Stump image on it now? It erases the board (Make won't write it again).")) return false;
+    await flashNew(await payload(), await images());
+    IMAGED = port;
+    repl = await readyRepl();
+  }
+  CURRENT = repl;
+  var running = await hasStump(repl);
+  step(2);
+  NETS = await R.scanWifi(repl);
+  var out = $("f-look-out"); out.innerHTML = ""; out.classList.remove("hidden");
+  showNets(out);
+  var ssid = $("f-ssid").value.trim(), pw = $("f-wpass").value, net = NETS.filter(function (n) { return n.ssid === ssid; })[0];
+  var kept = !pw && EDITING && EDITING.hasWifiPass;
+  step(3);
+  var status = document.createElement("div"); out.appendChild(status);
+  if (!ssid) line(status, "Pick the home Wi-Fi above (and type its password): Find then checks it and finds the Stumps.", "");
+  else if (!pw && !(net && net.open) && !kept) {
+    line(status, "Type “" + ssid + "”'s password above, then Find again.", "warn");
+    $("f-wpass").focus();
+  } else {
+    if (kept) pw = await R.wifiPass(repl);
+    if (!net) line(status, "“" + ssid + "” isn't among the networks it sees (it only sees 2.4 GHz). Trying anyway…", "warn");
+    bar(0.5, "Joining “" + ssid + "” and asking who's a Stump there…");
+    var r = await R.lookAround(repl, ssid, pw);
+    if (!r.joined) line(status, "✗ It couldn't join “" + ssid + "”: " + r.why + ".", "err");
+    else showFound(r, status);
+  }
+  step(4);
+  if (running) await R.restart(repl);          // a Stump goes back to running
+  await closePort();
+  CURRENT = null;
+  done("");
+  $("result").appendChild(para("Done: what the board found is under the home Wi-Fi."));
+  placeForm();
+  return true;
+}
+var NETS = [];
+function line(into, text, cls) { var p = document.createElement("p"); p.className = "line" + (cls ? " " + cls : ""); p.textContent = text; into.appendChild(p); return p; }
+function bars(rssi) {
+  var n = rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1, g = "▂▄▆█", o = "";
+  for (var i = 0; i < 4; i++) o += i < n ? g[i] : "<i>" + g[i] + "</i>";
+  return o;
+}
+// A Stump's own Wi-Fi (its hotspot): open, the hosted page's name or
+// "<name> 192.168.<n>.1". Not a home Wi-Fi: listed apart.
+function isStumpWifi(n) { return n.open && (n.ssid === SSID || /\s192\.168\.\d+\.1$/.test(n.ssid)); }
+function showNets(out) {
+  var home = NETS.filter(function (n) { return !isStumpWifi(n); }), stumps = NETS.filter(isStumpWifi);
+  var h = document.createElement("h4"); h.textContent = home.length ? "Networks this board sees · pick one" : "It sees no Wi-Fi networks"; out.appendChild(h);
+  var list = document.createElement("div"); list.className = "nets"; out.appendChild(list);
+  var cur = $("f-ssid").value.trim(), MAX = 8;
+  home.forEach(function (n, i) {
+    var row = document.createElement("label"); row.className = "net" + (n.ssid === cur ? " on" : "") + (i >= MAX ? " hidden more-net" : "");
+    row.dataset.ssid = n.ssid;
+    var name = document.createElement("span"); name.textContent = n.ssid;
+    var sig = document.createElement("span"); sig.className = "sig"; sig.innerHTML = bars(n.rssi); sig.title = n.rssi + " dBm, channel " + n.channel;
+    var lock = document.createElement("span"); lock.className = "lock"; lock.textContent = n.open ? "open" : "🔒";
+    row.appendChild(name); row.appendChild(sig); row.appendChild(lock);
+    row.onclick = function () {
+      $("f-ssid").value = n.ssid;
+      qa("#f-look-out .net").forEach(function (x) { x.classList.toggle("on", x === row); });
+      if (n.open) $("f-wpass").value = ""; else $("f-wpass").focus();
+    };
+    list.appendChild(row);
+  });
+  if (home.length > MAX) {
+    var more = document.createElement("button"); more.type = "button"; more.className = "plain small"; more.style.marginTop = "4px";
+    more.textContent = (home.length - MAX) + " more";
+    more.onclick = function () { qa("#f-look-out .more-net").forEach(function (x) { x.classList.remove("hidden"); }); more.remove(); };
+    out.appendChild(more);
+  }
+  if (stumps.length) line(out, "Stumps' own Wi-Fi (not a home Wi-Fi): " + stumps.map(function (n) { return n.ssid; }).join(", ") + ".", "hint");
+}
+function showFound(r, out) {
+  var o = R.offers(r.stumps, r.ip), ssid = $("f-ssid").value.trim();
+  LOOKED = { stumps: r.stumps, offers: o, home: r.ip };
+  line(out, "✓ The password works (the board got " + r.ip + " on “" + ssid + "”).", "ok");
+  var h = document.createElement("h4"); h.textContent = "Stumps on “" + ssid + "”"; out.appendChild(h);
+  if (!r.stumps.length) {
+    line(out, "None answered. Are they on, and on this Wi-Fi? (A guest Wi-Fi that keeps its devices apart hides them.)", "warn");
+    return;
+  }
+  var tb = document.createElement("table"); tb.className = "stumps"; out.appendChild(tb);
+  r.stumps.forEach(function (st) {
+    var tr = tb.insertRow(), bits = [];
+    bits.push(st.role === "root" ? "first Stump" : st.role === "member" ? "in a chain" : "on its own");
+    if (st.ap_ip) bits.push("number " + st.ap_ip.split(".")[2]);
+    if (st.heltecs.length) bits.push("Heltec ." + st.heltecs.map(function (x) { return x.split(".")[3]; }).join(", ."));
+    tr.insertCell().textContent = st.name;
+    tr.insertCell().textContent = st.ip;
+    var w = tr.insertCell(); w.className = "what"; w.textContent = bits.join(" · ");
+    var c = tr.insertCell();
+    if (o.roots.indexOf(st) >= 0) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "plain small"; b.textContent = "Join its chain";
+      b.onclick = function () { useRoot(st); qa("#f-look-out .stumps button").forEach(function (x) { x.textContent = x === b ? "✓ Joining" : "Join its chain"; }); };
+      c.appendChild(b);
+    }
+  });
+  if (!o.roots.length) {
+    line(out, "No first Stump answered (found " + r.stumps.map(function (s) { return s.name; }).join(", ") + "). Is it on, and on “" + ssid + "”?", "warn");
+  } else if (val("f-chain") === "lan") {
+    // Already chosen to join over the router: the first Stump at the address
+    // typed (or the only one, none typed) is filled in again.
+    var pip = $("f-parent").value.trim(), pick = o.roots.filter(function (x) { return x.ip === pip; })[0] || (!pip && o.roots.length === 1 ? o.roots[0] : null);
+    if (pick) {
+      useRoot(pick);
+      var b1 = tb.rows[r.stumps.indexOf(pick)].querySelector("button"); if (b1) b1.textContent = "\u2713 Joining";
+    }
+  } else {
+    // Never on its own (finding 8): a board set as "Not in a chain" stays so.
+    line(out, "To put this Stump in a chain, press \u201cJoin its chain\u201d. Otherwise it stays on its own (\u201cNot in a chain\u201d, below).", "hint");
+  }
+  line(out, "Free for this one: number " + o.number + " · Heltec " + o.heltec, "");
+  // A Heltec on the router: the next free address offered.
+  $("f-hhost").placeholder = o.heltec;
+  if (val("f-radio") === "lan" && (!$("f-hhost").value || o.heltecs.indexOf($("f-hhost").value.trim()) >= 0)) $("f-hhost").value = o.heltec;
+  // The name typed is a Stump's already here: keep it if it's that board
+  // set up again; another Stump takes its own, a tag added as a person would.
+  var mine = $("f-name").value.trim().toLowerCase(), same = r.stumps.filter(function (st) { return (st.name || "").toLowerCase() === mine; });
+  if (mine && same.length) {
+    var tag = "", A = "abcdefghjkmnpqrstuvwxyz23456789", rnd = new Uint8Array(4);
+    crypto.getRandomValues(rnd);
+    for (var i = 0; i < 4; i++) tag += A[rnd[i] % A.length];
+    if (!/\d/.test(tag)) tag = tag.slice(0, 2) + A[23 + (rnd[2] % 8)] + tag[3];
+    var alt = $("f-name").value.trim().slice(0, 15) + "-" + tag;
+    var wp = line(out, "“" + same[0].name + "” is already on this Wi-Fi (" + same[0].ip + "). The same board set up again? Keep the name. Another Stump? ", "warn");
+    var bn = document.createElement("button"); bn.type = "button"; bn.className = "plain small"; bn.textContent = "Call it " + alt;
+    bn.onclick = function () { $("f-name").value = alt; bn.disabled = true; };
+    wp.appendChild(bn);
+  }
+}
+// "Find it on the network", by the first Stump's address: the same look,
+// with the home Wi-Fi filled in above.
+async function findFirst() {
+  $("f-find-err").textContent = "";
+  if (!$("f-ssid").value.trim()) {
+    $("f-find-err").textContent = "Fill in the home Wi-Fi above first (“Find networks and Stumps” lists them).";
+    $("f-ssid").focus();
+    return false;
+  }
+  var r = await lookIt();
+  if (LOOKED && !LOOKED.offers.roots.length)
+    $("f-find-err").textContent = "No first Stump answered on “" + $("f-ssid").value.trim() + "”: is it on, and on this Wi-Fi?";
+  return r;
+}
+function useRoot(rt) {
+  $("f-more").open = true;
+  setVal("f-chain", "lan");
+  $("f-parent").value = rt.ip;
+  var taken = LOOKED ? LOOKED.offers.numbers : [];
+  if (!$("f-subnet").value || taken.indexOf(+$("f-subnet").value) >= 0) $("f-subnet").value = LOOKED ? LOOKED.offers.number : 5;
+  hotspotView();
+  var known = rt.chain && secrets()[rt.chain];
+  if (known) $("f-secret").value = known;
+  else if (!EDITING) $("f-secret").value = "";
+  PICKED_ROOT = rt;
+  chainView();
+  $("f-secret-hint").textContent = known ? "This browser knows " + rt.name + "'s chain secret: filled in." :
+    "Type " + rt.name + "'s chain secret (shown when it was set up, or in Settings for " + rt.name + "). It's checked against " + rt.name + " before anything is written.";
+}
+// A member over the router with a first Stump found by Look: its chain
+// secret checked against the first Stump's chain id before anything is written.
+async function secretMismatch(v) {
+  if (!v.CHAIN_PARENT_IP || !PICKED_ROOT || PICKED_ROOT.ip !== v.CHAIN_PARENT_IP || !PICKED_ROOT.chain) return null;
+  if ((await R.chainIdOf(v.CHAIN_SECRET)) === PICKED_ROOT.chain) return null;
+  return "That isn't " + PICKED_ROOT.name + "'s chain secret (its chain doesn't match). Type the one it was set up with: Settings for " + PICKED_ROOT.name + " shows it.";
+}
+
+// -- after a setup: listening to it start ----------------------------------------
+// The board restarted (R.restart), then listened to for up to ms: done
+// early once enough(summary) -- its pages up and what the setup waits for
+// heard. Its own USB (the S3-CAM's) comes back as a new port: opened again.
+async function listenStart(repl, ms, enough) {
+  LISTEN.text = ""; LISTEN.on = true;
+  await R.restart(repl);
+  var t0 = Date.now(), until = t0 + ms, s = R.bootSummary("");
+  while (Date.now() < until) {
+    await R.sleep(500);
+    bar((Date.now() - t0) / ms, "Listening to it start… " + Math.round((until - Date.now()) / 1000) + " s");
+    if (repl.dead) {
+      await closePort();
+      REOPENING = true;
+      try { repl = await openRepl(bootHeard); } catch (e) { log("reopen: " + e.message); }
+      REOPENING = false;
+    }
+    repl.drain();
+    s = R.bootSummary(LISTEN.text);
+    if (enough(s)) break;
+  }
+  LISTEN.on = false;
+  await closePort();
+  return s;
+}
+// What the setup waits to hear: the home Wi-Fi (joined, or why not), a
+// member's link (made, or unanswered), the Heltec (reached, or not).
+function enoughFor(v) {
+  var home = !!v.WIFI_SSID, member = !!(v.CHAIN_ENABLED && (v.CHAIN_UPLINK_SSID || v.CHAIN_PARENT_IP)),
+      heltec = !!(v.HELTEC && v.HELTEC.enabled), first = !!(v.CHAIN_ENABLED && !member);
+  return function (s) {
+    return s.serving && (!home || s.home || s.homeWhy) && (!member || s.chain.linked || s.chain.noAnswer)
+           && (!heltec || s.heltec.ok) && (!first || !home || s.home);
+  };
+}
+// The report: what it said as it started, in rows, and what to do next.
+function startReport(s, v, into) {
+  var dl = document.createElement("dl"); dl.className = "sum";
+  function row(k, val, cls) { var dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = val; if (cls) dd.className = cls; dl.appendChild(dt); dl.appendChild(dd); }
+  var ap = "192.168." + (v.CHAIN_ENABLED && (v.CHAIN_UPLINK_SSID || v.CHAIN_PARENT_IP) ? v.CHAIN_SUBNET : 4) + ".1";
+  var member = !!(v.CHAIN_ENABLED && (v.CHAIN_UPLINK_SSID || v.CHAIN_PARENT_IP)), first = !!(v.CHAIN_ENABLED && !member);
+  row("Its pages", s.serving ? "up" : "not up yet", s.serving ? "ok" : "warn");
+  row("Its own Wi-Fi", "“" + (v.SSID_NAME || SSID) + "” · http://" + ap + "/");
+  if (v.WIFI_SSID) {
+    if (s.home) row("On the home Wi-Fi", "http://" + s.home + "/ · its admin page http://" + s.home + "/admin", "ok");
+    else if (s.homeWhy) row("The home Wi-Fi", "not joined (“" + v.WIFI_SSID + "”): " + s.homeWhy, "err");
+    else row("The home Wi-Fi", "not joined yet (“" + v.WIFI_SSID + "”)", "warn");
+  }
+  if (member) {
+    var to = v.CHAIN_PARENT_IP || "the Stump it joins";
+    if (s.chain.linked) row("The chain", "linked to the Stump above at " + s.chain.linked, "ok");
+    else if (s.chain.noAnswer) row("The chain", "no answer from " + s.chain.noAnswer + ": is that the first Stump's address, and the same chain secret?", "err");
+    else row("The chain", "not linked yet (to " + to + ")", "warn");
+  }
+  if (first && s.chain.below.length) row("The chain", s.chain.below.length + " Stump" + (s.chain.below.length > 1 ? "s" : "") + " linked below it", "ok");
+  if (s.chain.refused.length) row("Refused", s.chain.refused.join(", ") + " tried to join with another chain secret", "warn");
+  if (v.HELTEC && v.HELTEC.enabled) {
+    if (s.heltec.ok) row("Its Heltec", "answered at " + s.heltec.ok, "ok");
+    else row("Its Heltec", "nothing answered at " + v.HELTEC.host + " yet" + (s.heltec.fail ? " (" + s.heltec.fail + ")" : "") +
+             ": is the Heltec on, and set to that address?", "warn");
+  }
+  into.appendChild(dl);
+  if (v.WIFI_SSID && !s.home && /wasn't found/.test(s.homeWhy || ""))
+    into.appendChild(para("This board only sees 2.4 GHz Wi-Fi. A router with one name for its 2.4 and 5 GHz networks usually works; one that's 5 GHz only doesn't.", "hint"));
+  if (first && v.WIFI_SSID && s.home) {
+    into.appendChild(para("For the next Stumps of this chain (“It joins the first Stump over the home Wi-Fi”): the first Stump's address " + s.home +
+                          " and the chain secret " + v.CHAIN_SECRET + ". Note them down. On the router, reserve " + s.home +
+                          " for this Stump (a DHCP reservation), so its address doesn't change."));
+  } else if (first) {
+    into.appendChild(para("For the next Stumps of this chain: its Wi-Fi “" + (v.SSID_NAME || SSID) + "” and the chain secret " + v.CHAIN_SECRET + ". Note them down."));
+  }
+  if (v.HELTEC && v.HELTEC.enabled)
+    into.appendChild(para("Its Heltec: give it the address " + v.HELTEC.host + " in its own setup (the Provisioner: A Heltec for a CAM)" +
+                          (/^192\.168\.\d+\.200$/.test(v.HELTEC.host) ? "." : ". The next Heltec on the router takes another one.")));
+  if (!s.serving || (v.WIFI_SSID && !s.home)) into.appendChild(para("It may just need longer: Check listens to it start again.", "hint"));
+}
+
+// -- writing the board -------------------------------------------------------------
+// The board's loader started (esptool-js): {esp, transport, chip, kind}
+// (kind: "s3cam" or "wrover", the image it takes).
+async function loader() {
   var E = window.esptool;
   var transport = new E.Transport(port, false);
   var esp = new E.ESPLoader({ transport: transport, baudrate: 460800, romBaudrate: 115200,
@@ -487,24 +1094,46 @@ async function flashMicroPython(P) {
   try { chip = await esp.main(); }
   catch (e) {
     try { await transport.disconnect(); } catch (x) {}
-    throw new Error("Couldn't start the board's loader (" + e.message + "). Hold its BOOT button, press and release RESET, let go of BOOT, then start again.");
+    if (/failed to open|already open|access denied|busy/i.test(e.message)) throw new Error(PORT_BUSY);
+    throw new Error("Couldn't start the board's loader (" + e.message + "). Hold its BOOT button, press and release RESET (EN), let go of BOOT, then start again.");
   }
   log("chip: " + chip);
-  if (!/ESP32-S3/i.test(String(chip))) {
+  var kind = R.imageForChip(chip);
+  if (!kind) {
     try { await transport.disconnect(); } catch (x) {}
-    throw new Error("This board is a " + chip + ". This page is for the Freenove ESP32-S3-CAM.");
+    throw new Error("This board is a " + chip + ". This page is for the Freenove ESP32-S3-CAM and the ESP32-WROVER.");
   }
+  return { esp: esp, transport: transport, chip: chip, kind: kind };
+}
+async function writeImage(L, data, offset, erase, what) {
+  await L.esp.writeFlash({
+    fileArray: [{ data: data, address: offset }], flashSize: "keep", flashMode: "keep", flashFreq: "keep",
+    eraseAll: erase, compress: true,
+    reportProgress: function (i, written, size) { bar(written / size, what + "… " + Math.round(written / size * 100) + "%"); }
+  });
+  await L.esp.after("hard_reset");
+  await L.transport.disconnect();
+}
+// A new Stump: the board erased, then the Stump image for its chip (the
+// Stump built in), or plain MicroPython on a CAM when the page has no
+// image. Returns the image's name, or null.
+async function flashNew(P, IM) {
+  var L = await loader();
+  var img = IM.files[L.kind + ".bin"];
   step(2);
   bar(0, "Erasing the board (about half a minute)…");
-  var img = P.files["micropython.bin"];
-  await esp.writeFlash({
-    fileArray: [{ data: img.data, address: 0 }], flashSize: "keep", flashMode: "keep", flashFreq: "keep",
-    eraseAll: true, compress: true,
-    reportProgress: function (i, written, size) { bar(written / size, "Writing MicroPython… " + Math.round(written / size * 100) + "%"); }
-  });
+  if (img) {
+    await writeImage(L, img.data, R.IMAGE_FOR[L.kind].offset, true, "Writing the Stump image");
+    step(3);
+    return L.kind;
+  }
+  if (L.kind !== "s3cam") {
+    try { await L.transport.disconnect(); } catch (x) {}
+    throw new Error("This page has no Stump image for " + R.IMAGE_FOR[L.kind].board + " (it was built without them). Use the release's Arborist, or the Provisioner.");
+  }
+  await writeImage(L, P.files["micropython.bin"].data, 0, true, "Writing MicroPython");
   step(3);
-  await esp.after("hard_reset");
-  await transport.disconnect();
+  return null;
 }
 
 // -- Make or update ------------------------------------------------------------------
@@ -519,33 +1148,88 @@ async function make() {
       if (rad.error) { $("make-err").textContent = rad.error; return false; }
     }
     if (s.warn.length && !confirm(s.warn.join("\n") + "\n\nGo ahead anyway?")) return false;
-    if (!confirm("This erases everything on the board. Go ahead?")) return false;
+    var bad = await secretMismatch(s.values);
+    if (bad) { $("make-err").textContent = bad; return false; }
+    if (s.values.CHAIN_ENABLED && !confirm(chainSays(s.values) + "\n\nA Stump on its own? Cancel, and choose \u201cNot in a chain\u201d (Chaining settings). Go ahead?")) return false;
+    if (!(IMAGED && IMAGED === port) && !confirm("This erases everything on the board. Go ahead?")) return false;
   }
-  steps(upd ? "Updating the Stump" : "Making the Stump",
-        upd ? ["Choose the board", "Connect", "Copy the Stump @@RELEASE@@", "Restart"]
-            : ["Choose the board", "Connect", "Erase it, write MicroPython", "Restart", "Copy the Stump", "Its settings", "Restart"]);
-  var P = await payload();
-  step(0);
-  await choosePort();
-  step(1);
-  if (!upd) await flashMicroPython(P);
-  var repl = await readyRepl();
-  var info = await R.boardInfo(repl);
-  log("MicroPython " + info.release + ", .mpy " + info.mpy);
-  if (upd && P.head.mpy && info.mpy !== P.head.mpy)
-    throw new Error("This board has MicroPython " + info.release + "; this Stump needs " + P.head.micropython +
-                    ". Choose “A new Stump” (it erases the board: the Stump gets a new name on the mesh).");
-  if (upd && !(await hasStump(repl))) throw new Error("There's no Stump on this board to update (no config.py). Choose “A new Stump”.");
-  step(upd ? 2 : 4);
-  var files = Object.keys(P.files).filter(function (k) { return k.indexOf("app/") === 0; }).map(function (k) {
+  var P = await payload(), IM = await images();
+  var all = Object.keys(P.files).filter(function (k) { return k.indexOf("app/") === 0; }).map(function (k) {
     return { path: k.slice(4), data: P.files[k].data, sha256: P.files[k].sha256 };
   });
+  var repl, info, files = all, note = null;
+  if (!upd) {
+    steps("Making the Stump", ["Choose the board", "Connect", "Erase it, write the Stump image", "Restart",
+                               "Copy the rest of the Stump", "Its settings", "Restart, and listen to it start"]);
+    step(0); await choosePort();
+    step(1);
+    if (IMAGED && IMAGED === port) { log("the Stump image: written when it looked around"); step(3); }
+    else await flashNew(P, IM);
+    IMAGED = null;
+    try { repl = await readyRepl(); }
+    catch (e) {
+      // An image built for PSRAM on a board without it may not start at all.
+      throw new Error(e.message + " If this is an ESP32 board, it may have no PSRAM (an ESP32-WROOM): a Stump needs an ESP32-WROVER.");
+    }
+    info = await R.boardInfo(repl);
+    log("MicroPython " + info.release + ", .mpy " + info.mpy + ", " + info.machine);
+    var mem = await R.memory(repl);
+    if (mem !== null && mem < PSRAM_MIN) {
+      throw new Error("This board has only " + Math.round(mem / 1024) + " KB of memory: it has no PSRAM (an ESP32-WROOM, or a CAM without it). " +
+                      "A Stump needs a board with PSRAM: an ESP32-WROVER or the Freenove ESP32-S3-CAM.");
+    }
+    var im = await R.imageInfo(repl);
+    if (im) { files = R.notFrozen(all, im.frozen); log("the Stump image " + im.release + ": " + im.frozen.length + " modules built in"); }
+    step(4);
+  } else {
+    steps("Updating the Stump", ["Choose the board", "Connect", "The Stump image @@RELEASE@@", "Copy the rest of the Stump", "Restart"]);
+    step(0); await choosePort();
+    step(1);
+    repl = await readyRepl();
+    info = await R.boardInfo(repl);
+    log("MicroPython " + info.release + ", .mpy " + info.mpy + ", " + info.machine);
+    if (!(await hasStump(repl))) throw new Error("There's no Stump on this board to update (no config.py). Choose “A new Stump”.");
+    var cur = await R.imageInfo(repl), kind = /ESP32S3|ESP32-S3/i.test(info.machine || "") ? "s3cam" : "wrover";
+    var img = IM.files[kind + ".bin"];
+    step(2);
+    if (cur && img && cur.partitions === IM.head.partitions) {
+      // In place: the image's bootloader, partition table and application
+      // written, the filesystem after them (settings, identity, chat) kept.
+      log("the board runs the Stump image " + cur.release + ": the new one written in place");
+      await closePort();
+      var L = await loader();
+      if (L.kind !== kind) throw new Error("This board's chip (" + L.chip + ") isn't the one its MicroPython says. Choose “A new Stump”.");
+      bar(0, "Writing the Stump image…");
+      await writeImage(L, img.data, R.IMAGE_FOR[kind].offset, false, "Writing the Stump image");
+      repl = await readyRepl();
+      var now = await R.imageInfo(repl);
+      files = R.notFrozen(all, now ? now.frozen : []);
+      var gone = await R.removeFrozenCopies(repl, now ? now.frozen : []);
+      if (gone) log(gone + " old copies of built-in modules removed");
+    } else if (cur && img) {
+      throw new Error("This board's Stump image has an older layout (" + cur.partitions + "): updating it means erasing it. " +
+                      "Choose “A new Stump” (it erases the board: the Stump gets a new name on the mesh).");
+    } else {
+      // Plain MicroPython (set up by an older Arborist or the Provisioner
+      // without images): the files copied, as before.
+      if (P.head.mpy && info.mpy !== P.head.mpy)
+        throw new Error("This board has MicroPython " + info.release + "; this Stump needs " + P.head.micropython +
+                        ". Choose “A new Stump” (it erases the board: the Stump gets a new name on the mesh).");
+      if (img) note = "This board runs plain MicroPython, so the Stump was copied file by file. Made again as a new Stump, it gets the Stump image: faster, lighter on memory (it erases the board: a new name on the mesh).";
+    }
+    step(3);
+  }
   var t0 = Date.now();
-  await R.upload(repl, files, function (d, total, path) {
+  var up = await R.upload(repl, files, function (d, total, path) {
     var sec = (Date.now() - t0) / 1000, left = d > 0 && sec > 5 ? Math.round((total - d) / (d / sec)) : null;
     bar(d / total, Math.round(d / 1024) + " of " + Math.round(total / 1024) + " KB" +
         (left !== null ? " · about " + (left > 90 ? Math.round(left / 60) + " min" : left + " s") + " left" : "") + (path ? " · " + path : ""));
   });
+  if (up && up.skipped) log(up.skipped + " files already the same on the board: not written again");
+  if (upd) {
+    var old = await R.removeRetired(repl, P.head.retired || [], P.head.builtins || []);
+    if (old.length) log(old.length + " file(s) this release no longer has removed: " + old.join(", "));
+  }
   if (!upd) {
     step(5);
     var tpl = new TextEncoder().encode(P.head.config_template);
@@ -553,18 +1237,49 @@ async function make() {
     await R.writeSettings(repl, s.values);
     if (rad && !(await R.writeRadio(repl, rad.values))) log("note: the radio settings weren't saved to the board");
   }
-  step(upd ? 3 : 6);
-  await R.restart(repl);
-  await closePort();
+  step(upd ? 4 : 6);
   var r = document.createElement("div");
-  if (upd) r.appendChild(para("The Stump restarts with @@RELEASE@@, its settings as they were. You can unplug it."));
-  else {
-    r.appendChild(para("Your Stump is starting (about a minute the first time). On a phone, look for the Wi-Fi “" +
-                       (s.values.SSID_NAME || SSID) + "”, join it, and a page opens. Its admin page is /admin, with the password you chose."));
-    r.appendChild(para("You can unplug it from the computer and power it from any USB charger. To see it start, use Check."));
+  if (upd) {
+    await R.restart(repl);
+    await closePort();
+    r.appendChild(para("The Stump restarts with @@RELEASE@@, its settings as they were. You can unplug it."));
+  } else {
+    // Listened to as it starts (about 90 s at most): its address on the
+    // home Wi-Fi or why it isn't on it, the chain, its Heltec.
+    if (s.values.CHAIN_SECRET) await rememberSecret(s.values.CHAIN_SECRET);
+    rememberStump(s.values);
+    var heard = await listenStart(repl, START_LISTEN_MS, enoughFor(s.values));
+    var hn = R.hotspotName(s.values.SSID_NAME || SSID, s.values.SSID_INCLUDE_IP, s.values.CHAIN_SUBNET || 4), ap = "http://" + R.apAddress(s.values.CHAIN_SUBNET || 4);
+    r.appendChild(para("Your Stump is running. On a phone, join the Wi-Fi “" + hn.name + "” and a page opens. If it doesn't, go to " +
+                       ap + ". Its admin page is " + ap + "/admin, with the password you chose."));
+    startReport(heard, s.values, r);
+    r.appendChild(para("You can unplug it from the computer and power it from any USB charger."));
   }
+  if (note) r.appendChild(para(note, "hint"));
+  // Arborist itself isn't copied to the card: about 11 MB with the Stump
+  // images, hours over USB. A card reader does it in seconds.
+  r.appendChild(para("So that people can download Arborist from this Stump (its Tools page, /tools): put the SD card in a computer " +
+                     "and copy this page, Arborist-@@RELEASE@@.html, into tools/arborist/ on the card. It's too big to copy over USB.", "hint"));
   done(""); $("result").appendChild(r);
+  if (!upd) formForNext();
   return true;
+}
+// What a chain setting means, in a line (Make's confirm).
+function chainSays(v) {
+  if (v.CHAIN_PARENT_IP) return "This Stump joins the chain of the Stump at " + v.CHAIN_PARENT_IP + " (over the home Wi-Fi).";
+  if (v.CHAIN_UPLINK_SSID) return "This Stump joins the chain of the Stump whose Wi-Fi is \u201c" + v.CHAIN_UPLINK_SSID + "\u201d.";
+  return "This Stump starts a chain: it's the first Stump, the others join it.";
+}
+// The next new Stump starts from the defaults: only the home Wi-Fi's name is kept.
+function formForNext() {
+  var ssid = $("f-ssid").value;
+  $("form").dataset.filled = "edit";
+  formFor(null);
+  $("f-ssid").value = ssid;
+  PICKED_ROOT = null; LOOKED = null;
+  $("f-look-out").textContent = ""; $("f-look-out").classList.add("hidden");
+  $("f-secret-hint").textContent = "";
+  chainView(); radioView(); hotspotView(); heltecWifiView();
 }
 
 // -- Settings -------------------------------------------------------------------------
@@ -579,6 +1294,8 @@ async function readIt() {
   step(3); await R.restart(repl); await closePort();
   var ans = R.answersFrom(c);
   ans.radioAnswers = R.radioAnswers(radio);
+  if (c.CHAIN_SECRET) await rememberSecret(c.CHAIN_SECRET);     // offered back when another board finds this chain
+  rememberStump(c);
   SETTINGS = { answers: ans, file: file, sha: await sha256(file), name: c.NODE_NAME };
   EDITING = SETTINGS.answers;
   formFor(EDITING);
@@ -591,12 +1308,18 @@ async function readIt() {
 async function saveIt() {
   var a = answers(SETTINGS.answers), s = R.settingsFrom(a), rad = null;
   if (s.error) { $("set-err").textContent = s.error; return false; }
+  var bad = await secretMismatch(s.values);
+  if (bad) { $("set-err").textContent = bad; return false; }
+  if (s.values.CHAIN_SECRET) await rememberSecret(s.values.CHAIN_SECRET);
+  rememberStump(s.values);
   if (a.radio !== "none") {
     rad = R.radioFrom(a);
     if (rad.error) { $("set-err").textContent = rad.error; return false; }
   }
   if (s.warn.length && !confirm(s.warn.join("\n") + "\n\nSave anyway?")) return false;
-  steps("Saving its settings", ["Choose the board", "Connect", "Save", "Restart"]);
+  var br = R.heltecPairBreaks(SETTINGS.answers, a, SSID);
+  if (br.length && !confirm(heltecPairText(br) + "\n\nSave anyway?")) return false;
+  steps("Saving its settings", ["Choose the board", "Connect", "Save", "Restart, and listen to it start"]);
   step(0); await choosePort();
   step(1); var repl = await readyRepl();
   step(2);
@@ -605,13 +1328,19 @@ async function saveIt() {
     throw new Error("This isn't the config.py read earlier (another board, or it changed since). Read its settings again, then save.");
   await R.writeSettings(repl, s.values);
   if (rad && !(await R.writeRadio(repl, rad.values))) log("note: the radio settings weren't saved to the board");
-  var after = await R.readConfigFile(repl);
-  step(3); await R.restart(repl); await closePort();
+  var after = await R.readConfigFile(repl), nowCfg = await R.readSettings(repl);
+  step(3);
+  var heard = await listenStart(repl, START_LISTEN_MS, enoughFor(nowCfg));
   SETTINGS.file = after; SETTINGS.sha = await sha256(after);
   var c2 = SETTINGS.answers;
   c2.hasPw = c2.hasPw || "AUTH_ADMIN_PASSWORD" in s.values; c2.hasWifiPass = c2.hasWifiPass || !!s.values.WIFI_PASS;
   done("");
-  $("result").appendChild(para("Saved. The Stump restarts with them; the old settings are on it as config.py.bak."));
+  $("result").appendChild(para("Saved, and it's running with them; the old settings are on it as config.py.bak."));
+  var hn2 = R.hotspotName(s.values.SSID_NAME || SSID, s.values.SSID_INCLUDE_IP, s.values.CHAIN_SUBNET || 4);
+  $("result").appendChild(para("Its Wi-Fi: “" + hn2.name + "”. On it, the Stump is at http://" + R.apAddress(s.values.CHAIN_SUBNET || 4) + "."));
+  if (br.length) $("result").appendChild(para("Now its Heltec, so it joins “" + hn2.name + "” again: in Make or update, choose “Set up a Heltec V3” " +
+                                              "(filled in from this Stump), plug the Heltec into this computer and press “Set up the Heltec”.", "warn"));
+  startReport(heard, nowCfg, $("result"));
   return true;
 }
 $("set-download").onclick = function () {
@@ -636,6 +1365,8 @@ async function putIt() {
 
 // -- Check -------------------------------------------------------------------------------
 var BOOTLOG = "";
+var START_LISTEN_MS = window.__listenMs || 90000;   // a setup listens this long at most (a test: less)
+var PSRAM_MIN = 512 * 1024;        // less memory than this: no PSRAM (a WROOM gives MicroPython ~110 KB, PSRAM megabytes)
 async function checkIt() {
   steps("Watching it start", ["Choose the board", "Connect", "Restart", "Listen (a minute)"]);
   $("chk-out").classList.remove("hidden");
@@ -658,7 +1389,9 @@ async function checkIt() {
     bar((Date.now() - t0) / 60000, "Listening… " + Math.round((until - Date.now()) / 1000) + " s");
     if (repl.dead) {                      // its own USB: it came back as a new port
       await closePort();
+      REOPENING = true;
       try { repl = await openRepl(heard); } catch (e) { log("reopen: " + e.message); }
+      REOPENING = false;
     }
     repl.drain();
     if (!served && /\[web\] serving/.test(BOOTLOG)) { served = Date.now(); until = Math.min(until, served + 8000); }
@@ -669,6 +1402,14 @@ async function checkIt() {
   row("Stump", s.release || "didn't say", s.release ? "" : "warn");
   row("MicroPython", s.micropython || "didn't say");
   row("Its pages", s.serving ? "up" : "not up within a minute", s.serving ? "ok" : "err");
+  if (s.home) row("On the home Wi-Fi", "http://" + s.home + "/", "ok");
+  else if (s.homeWhy) row("The home Wi-Fi", "not joined: " + s.homeWhy, "err");
+  if (s.chain.linked) row("The chain", "linked to the Stump above at " + s.chain.linked, "ok");
+  else if (s.chain.noAnswer) row("The chain", "no answer from " + s.chain.noAnswer + ": its address, or the chain secret?", "err");
+  if (s.chain.below.length) row("Below it", s.chain.below.join(", "), "ok");
+  if (s.heltec.ok) row("Its Heltec", "answered at " + s.heltec.ok, "ok");
+  else if (s.heltec.fail) row("Its Heltec", "no answer (" + s.heltec.fail + ")", "warn");
+  if (s.heapKB !== null && s.heapKB < PSRAM_MIN / 1024) row("Memory", s.heapKB + " KB: no PSRAM, a Stump can't run on this board", "err");
   s.notes.forEach(function (n) { row("", n); });
   if (s.problems.length) {
     $("chk-problems").appendChild(para("What looks wrong:", "err"));
@@ -678,6 +1419,182 @@ async function checkIt() {
   $("result").appendChild(para(s.serving && !s.problems.length ? "It started fine." : "Have a look at what it said, below the summary."));
 }
 $("chk-save").onclick = function () { download("stump-start-" + stamp() + ".txt", BOOTLOG.replace(/\r/g, "")); };
+
+// -- SD card -----------------------------------------------------------------------------
+function kb(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+function usbTime(bytes) { var m = Math.max(1, Math.round(bytes / 1000 / 60)); return m < 2 ? "about a minute" : "about " + m + " minutes"; }
+function progressTo(label) {
+  var t0 = Date.now();
+  return function (d, t, p) {
+    var left = d && t > d ? (Date.now() - t0) / d * (t - d) / 1000 : 0;
+    bar(t ? d / t : 0, label + " " + kb(d) + " of " + kb(t) + (left > 5 ? " · about " + Math.ceil(left / 60) + " min left" : "") + (p ? " · " + p.split("/").pop() : ""));
+  };
+}
+// The board's own code, from what the page carries: its modules (a pack's
+// plugin can't take their name) and its built-in plugins (nor theirs).
+async function knownNames() {
+  var P = await payload(), core = {}, dirs = {}, builtin = {};
+  Object.keys(P.files).forEach(function (n) {
+    var m = /^app\/([^/]+)$/.exec(n);
+    if (m) core[m[1].replace(/\.(py|mpy)$/, "")] = 1;
+    m = /^app\/([^/]+)\/(.+)$/.exec(n);
+    if (m) { dirs[m[1]] = 1; if (/^install\.(py|mpy)$/.test(m[2])) builtin[m[1]] = 1; }
+  });
+  Object.keys(dirs).forEach(function (d) { if (!builtin[d]) core[d] = 1; });
+  return { core: Object.keys(core), builtin: Object.keys(builtin) };
+}
+async function toolsFiles() {
+  var P = await payload();
+  return Object.keys(P.files).filter(function (n) { return /^sd\/tools\//.test(n); }).map(function (n) {
+    return { path: n.slice(3), data: P.files[n].data, sha256: P.files[n].sha256 };
+  });
+}
+(async function () {
+  try {
+    var t = await toolsFiles(), n = t.reduce(function (a, f) { return a + f.data.length; }, 0);
+    if (n) { $("card-tools-size").textContent = kb(n); $("card-tools-time").textContent = usbTime(n); }
+  } catch (e) {}
+})();
+async function cardRead() {
+  steps("Looking at its card", ["Choose the board", "Connect", "Read the card", "Restart"]);
+  step(0); await choosePort();
+  step(1); var repl = await readyRepl();
+  step(2); var st = await R.cardStatus(repl);
+  step(3); await R.restart(repl); await closePort();
+  var dl = $("card-sum"); dl.innerHTML = ""; dl.classList.remove("hidden");
+  function row(k, v, cls) { var dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; if (cls) dd.className = cls; dl.appendChild(dt); dl.appendChild(dd); }
+  if (!st.present) {
+    // The Freenove S3-CAM and its ESP32-WROVER board have a slot; some
+    // other boards none (1.0.0-beta.60).
+    row("Card", "none found: is one in the slot? (Some boards have no slot.) Or it can't be read: FAT32, 32 GB or less.", "err");
+    done(""); return;
+  }
+  row("Card", kb(st.total) + ", " + kb(st.free) + " free");
+  var names = { shared: "Shared files", tools: "Tools page", home: "Home page", lxmf_pn: "Messages kept for others", plugins: "Plugins' data", fw: "Firmware images", about: "About page", "": "Other files" };
+  Object.keys(st.dirs).sort().forEach(function (d) {
+    var v = st.dirs[d];
+    row(names[d] || d + "/", kb(v[0]) + " · " + v[1] + " file" + (v[1] === 1 ? "" : "s"));
+  });
+  done("");
+}
+var PACK = null;
+// A pack's setup questions, from its plugin.json (as the Provisioner asks
+// them, 1.0.0-beta.64): the ones not marked optional shown, the others
+// under "More settings" with their defaults. A setting already on the board
+// stays unless it's changed here.
+function packQuestionsView(plan) {
+  var box = $("card-pack-qs"); box.innerHTML = "";
+  if (plan.refused.length)
+    box.appendChild(para("Not asked: " + plan.refused.join(", ") + " (a pack only sets settings of its own).", "warn"));
+  plan.questions.forEach(function (g) {
+    var fs = document.createElement("fieldset"); fs.className = "packq";
+    var lg = document.createElement("legend"); lg.textContent = g.title; fs.appendChild(lg);
+    if (g.note) fs.appendChild(para(g.note, "hint"));
+    var more = document.createElement("details"), sm = document.createElement("summary");
+    sm.textContent = "More settings"; more.appendChild(sm);
+    var nMore = 0;
+    g.prompts.forEach(function (q) {
+      var lab = document.createElement("label"), id = "pq-" + q.key;
+      lab.setAttribute("for", id);
+      lab.textContent = q.prompt + " ";
+      var k = document.createElement("span"); k.className = "hint"; k.textContent = "· " + q.key; lab.appendChild(k);
+      var inp;
+      if (q.type === "choice") {
+        inp = document.createElement("select");
+        q.options.forEach(function (o) { var op = document.createElement("option"); op.value = op.textContent = o; inp.appendChild(op); });
+        inp.value = String(q["default"]);
+      } else {
+        inp = document.createElement("input");
+        inp.type = q.type === "int" ? "number" : "text";
+        if (q.type === "int") { inp.step = "1"; if (q.min !== null) inp.min = q.min; if (q.max !== null) inp.max = q.max; }
+        else inp.maxLength = 200;
+        inp.value = String(q["default"]);
+      }
+      inp.id = id; inp.dataset.key = q.key;
+      inp.addEventListener(q.type === "choice" ? "change" : "input", function () { inp.dataset.touched = "1"; });
+      (q.advanced ? more : fs).appendChild(lab);
+      (q.advanced ? more : fs).appendChild(inp);
+      if (q.advanced) nMore++;
+    });
+    if (nMore) { sm.textContent = "More settings (" + nMore + ", working defaults)"; fs.appendChild(more); }
+    box.appendChild(fs);
+  });
+  if (plan.questions.length) box.appendChild(para("Settings already on the board stay as they are unless you change them here.", "hint"));
+}
+function packAnswers() {
+  var a = {};
+  qa("#card-pack-qs [data-key]").forEach(function (i) { a[i.dataset.key] = { value: i.value, touched: i.dataset.touched === "1" }; });
+  return a;
+}
+$("card-pack").onchange = async function () {
+  PACK = null; $("card-pack-go").disabled = true; $("card-pack-info").className = "hint"; $("card-pack-info").textContent = "";
+  $("card-pack-qs").innerHTML = "";
+  var f = $("card-pack").files[0];
+  if (!f) return;
+  try {
+    var r = await R.packFrom(await R.readZip(new Uint8Array(await f.arrayBuffer())), await knownNames());
+    if (r.error) { $("card-pack-info").className = "err"; $("card-pack-info").textContent = r.error; return; }
+    PACK = r.plan;
+    var flash = PACK.plugins.reduce(function (a, x) { return a + x.data.length; }, 0), card = PACK.card.reduce(function (a, x) { return a + x.data.length; }, 0);
+    $("card-pack-info").textContent = PACK.name + " " + PACK.version + ", checked: " + kb(flash) + " for the board" +
+      (card ? ", " + kb(card) + " for the card" : "") + (PACK.theme ? ", a theme" : "") + " — " + usbTime(flash + card) + " over USB." +
+      (PACK.byReader.length ? " Too big for USB, copy by card reader: " + PACK.byReader.join(", ") + "." : "");
+    packQuestionsView(PACK);
+    $("card-pack-go").disabled = false;
+  } catch (e) { $("card-pack-info").className = "err"; $("card-pack-info").textContent = e.message; }
+};
+async function cardPack() {
+  if (!PACK) return;
+  var answers = packAnswers();
+  var pre = R.packValues(PACK.questions, answers, {});        // checked before anything is copied
+  if (pre.error) { $("card-err").textContent = pre.error; return false; }
+  var qs = PACK.questions.length;
+  steps("Installing " + PACK.name + " " + PACK.version, ["Choose the board", "Connect", "Copy it"].concat(qs ? ["Its settings"] : []).concat(["Restart"]));
+  step(0); await choosePort();
+  step(1); var repl = await readyRepl();
+  CURRENT = repl;
+  step(2); await R.installPack(repl, PACK, progressTo("Copying"));
+  var written = [];
+  if (qs) {
+    step(3);
+    var keys = [];
+    PACK.questions.forEach(function (g) { g.prompts.forEach(function (q) { keys.push(q.key); }); });
+    var v = R.packValues(PACK.questions, answers, await R.packCurrent(repl, keys));
+    if (v.error) throw new Error(v.error);
+    written = Object.keys(v.values);
+    if (written.length) await R.writeSettings(repl, v.values);
+  }
+  step(qs ? 4 : 3); await R.restart(repl); await closePort();
+  CURRENT = null;
+  done("");
+  $("result").appendChild(para(PACK.name + " is on the Stump; it starts now, with the Stump." +
+    (written.length ? " Set in its config.py: " + written.join(", ") + "." : "") +
+    (PACK.byReader.length ? " Still to copy by card reader: " + PACK.byReader.join(", ") + "." : "")));
+}
+async function cardTools() {
+  var files = await toolsFiles(), n = files.reduce(function (a, f) { return a + f.data.length; }, 0);
+  if (!files.length) throw new Error("This page carries no Tools page files.");
+  if (!confirm("Copy the Tools page to its card? " + kb(n) + ", " + usbTime(n) + " over USB. Keep the cable in.")) return false;
+  steps("Filling the Tools page", ["Choose the board", "Connect", "Copy it", "Restart"]);
+  step(0); await choosePort();
+  step(1); var repl = await readyRepl();
+  step(2); var r = await R.fillTools(repl, files, progressTo("Copying"));
+  step(3); await R.restart(repl); await closePort();
+  done("");
+  $("result").appendChild(para("The Tools page is on its card." + (r.byReader.length ? " Too big for USB, copy by card reader: " + r.byReader.join(", ") + "." : "")));
+}
+async function cardWipe() {
+  var scope = val("wipe");
+  if ($("card-confirm").value.trim() !== "WIPE") { $("card-err").textContent = "Type WIPE in the box to confirm."; return false; }
+  steps(scope === "all" ? "Wiping the whole card" : "Wiping the shared files", ["Choose the board", "Connect", "Wipe", "Restart"]);
+  step(0); await choosePort();
+  step(1); var repl = await readyRepl();
+  step(2); var n = await R.wipeCard(repl, scope);
+  step(3); await R.restart(repl); await closePort();
+  $("card-confirm").value = "";
+  done("");
+  $("result").appendChild(para(n + " file" + (n === 1 ? "" : "s") + " removed. The Stump restarts."));
+}
 
 // -- running an action --------------------------------------------------------------
 async function act(fn, errId) {
@@ -704,13 +1621,21 @@ async function act(fn, errId) {
     BUSY = false;
     qa("#main button, #main input, #main select").forEach(function (i) { i.disabled = false; });
     $("set-put").disabled = !$("set-file").files.length;
+    $("card-pack-go").disabled = !PACK;
   }
 }
-$("make-go").onclick = function () { act(make, "make-err"); };
+$("make-go").onclick = function () { act(mode() === "heltec" ? function () { return heltecWifi(helTarget()); } : make, "make-err"); };
+$("f-look").onclick = function () { act(lookIt, "make-err"); };
+$("f-hw-go").onclick = function () { act(function () { return heltecWifi(null); }, TAB === "settings" ? "set-err" : "make-err"); };
+$("f-find-first").onclick = function () { act(findFirst, "make-err"); };
 $("set-read").onclick = function () { act(readIt, "set-err"); };
 $("set-save").onclick = function () { act(saveIt, "set-err"); };
 $("set-put").onclick = function () { act(putIt); };
 $("chk-go").onclick = function () { act(checkIt); };
+$("card-read").onclick = function () { act(cardRead, "card-err"); };
+$("card-pack-go").onclick = function () { act(cardPack, "card-err"); };
+$("card-tools-go").onclick = function () { act(cardTools, "card-err"); };
+$("card-wipe-go").onclick = function () { act(cardWipe, "card-err"); };
 placeForm();
 </script>
 </body>

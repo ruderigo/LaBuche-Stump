@@ -1,0 +1,102 @@
+{
+  "plugin": "bavard",
+  "title": "Bavard (a test tool: a bot that never stops talking)",
+  "version": "1.2",
+  "plugin_api": 4,
+  "summary": "Posts non-stop in its own room at a variable pace: alone, a unique line of numbers with the UTC date and time; with another Bavard on another Stump, the two play Molière in the original French, each taking half the characters, turn by turn over a Reticulum link. It starts paused (BAVARD_ON). Every line goes through BarKeep's posting budget; what it refuses is counted and retried. Status at /p/bavard/, numbers at /p/bavard/stats.json, transcript on the SD card.",
+  "modifies_core_files": false,
+  "binds_ports": false,
+  "starts_tasks": false,
+  "hooks": [
+    "/bavard (and !bavard): status",
+    "every 1 s (async): the next line, numbers or Molière",
+    "every BAVARD_ANNOUNCE s: announces bavard.bot",
+    "on_announce bavard.bot: finds other Bavards",
+    "node bavard.bot + connect: the turn-taking link (JSON packets under 200 bytes)",
+    "every 10 s: transcript to the card; every 30 s: saves where the play is",
+    "page /p/bavard/ (home card), /p/bavard/stats.json; an /admin panel (pause, leave duet, rewind)"
+  ],
+  "runtime_storage": {
+    "path": "/sd/plugins/bavard/",
+    "note": "state.json (where the play is) and log-YYYYMMDD.txt (every line tried, OK or DROP, and link events; 7 days kept, 16 MB a day at most). Without an SD card nothing is written and the bots play the built-in scene."
+  },
+  "wizard": {
+    "note": "A test tool: off unless you say on. The rest has a working default.",
+    "prompts": [
+      {
+        "key": "BAVARD_ON",
+        "prompt": "Talk from the start? (a test tool: off waits for Resume in /admin)",
+        "type": "choice",
+        "options": [
+          "off",
+          "on"
+        ],
+        "default": "off",
+        "writes_to": "config.py"
+      },
+      {
+        "key": "BAVARD_ROOM",
+        "prompt": "Room the bot talks in",
+        "type": "string",
+        "default": "bavard",
+        "advanced": true,
+        "writes_to": "config.py"
+      },
+      {
+        "key": "BAVARD_PACE",
+        "prompt": "Pace",
+        "type": "choice",
+        "options": [
+          "variable",
+          "quick",
+          "burst",
+          "polite"
+        ],
+        "default": "variable",
+        "advanced": true,
+        "writes_to": "config.py"
+      },
+      {
+        "key": "BAVARD_ANNOUNCE",
+        "prompt": "Seconds between announces (how other Bavards find this one)",
+        "type": "int",
+        "default": 300,
+        "advanced": true,
+        "writes_to": "config.py"
+      },
+      {
+        "key": "BAVARD_PARTNER",
+        "prompt": "Only pair with this Bavard (its destination hash; empty = the first one heard)",
+        "type": "string",
+        "default": "",
+        "advanced": true,
+        "writes_to": "config.py"
+      },
+      {
+        "key": "BAVARD_LOG",
+        "prompt": "Transcript on the SD card (on/off)",
+        "type": "choice",
+        "options": [
+          "on",
+          "off"
+        ],
+        "default": "on",
+        "advanced": true,
+        "writes_to": "config.py"
+      }
+    ]
+  },
+  "files": [
+    "bavard/__init__.py",
+    "bavard/install.py",
+    "bavard/strings.py",
+    "bavard/scene.py",
+    "bavard/plugin.json"
+  ],
+  "hashes": {
+    "bavard/__init__.py": "ce40f7f4e3770f39",
+    "bavard/install.py": "15c3f7bddd0cc5bb",
+    "bavard/strings.py": "88925db8b914c708",
+    "bavard/scene.py": "e7bc0b9ab0941a04"
+  }
+}

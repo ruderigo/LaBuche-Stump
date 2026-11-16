@@ -1,0 +1,16 @@
+{
+  "name": "nomadnet",
+  "version": "1.2",
+  "author": "Project Stump",
+  "license": "MIT",
+  "stump_api": 3,
+  "description": "The Stump as a Nomad Network node and RRC hub: NomadNet and MeshChat users browse its home page, rooms, billboard and file list, and NomadNet's own chat joins its rooms live, over Wi-Fi or LoRa.",
+  "ram_kb": 35,
+  "plugins": [
+    "nomadnet"
+  ],
+  "hashes": {},
+  "plugin_hashes": {
+    "nomadnet": "172c22e5f3c08e72"
+  }
+}

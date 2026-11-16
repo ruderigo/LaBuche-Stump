@@ -19,7 +19,6 @@ import rrc
 import settings as stump_settings
 import stump_tls as tls
 import theme
-import uasyncio as asyncio
 import ujson as json
 
 import webtext
@@ -116,6 +115,8 @@ def _render_admin_file_list_page(lang, names, pw):
         + _card("people", "\U0001f465", _render_admin_profiles_section(lang, pw),
                 T("admin_profiles_peek", n=len(profiles.all_profiles())))
         + _card("plugins", "\U0001f9e9", _render_admin_plugins_section(lang, pw), _plugins_peek(lang))
+        + "".join(_card("pp-" + name, "\U0001f9e9", "<h2 class='sub'>" + billboard._esc(title) + "</h2>" + html, "")
+                  for name, title, html in plugins.admin_panels(lang, pw))
         + _card("https", "\U0001f512", _render_admin_tls_line(lang), "")
         + _card("power", "\u23fb", _render_admin_power_section(lang, pw), ""))
     return (
@@ -398,12 +399,12 @@ def _render_admin_chain_section(lang):
         rows.append(row)
     if rows:
         lines.append(i18n.t("admin_chain_stumps", lang) + "<br>" + "<br>".join(rows))
+    # Stumps heard nearby that aren't in this chain (1.0.0-beta.64): only named.
+    near = [e(s["name"] or s["lxmf"][:8]) for s in st.get("nearby", [])[:12]]
+    if near:
+        lines.append(i18n.t("admin_chain_nearby", lang) + " " + ", ".join(near))
     return ("<h2 class='sub'>" + i18n.t("admin_chain_header", lang) + "</h2>"
             "<p class='sub'>" + "<br>".join(lines) + "</p>")
-
-
-def _ago(s, lang):
-    return i18n.t("admin_chain_ago_min", lang, n=s // 60) if s >= 60 else i18n.t("admin_chain_ago_s", lang, n=s)
 
 
 def _render_admin_plugins_section(lang, pw):
@@ -585,6 +586,33 @@ def _render_admin_setup_section(lang, pw, notice=""):
              + "' required value='" + esc(s["BOT_NAME"]) + "'></label>"
              "<label>" + T("admin_setup_greeting", n=S.GREETING_MAX) + "<br><textarea name='greeting' rows='3' maxlength='"
              + str(S.GREETING_MAX) + "'>" + esc(s["MESH_GREETING"]) + "</textarea></label></details>")
+    # This Stump's language (1.0.0-beta.67): for visitors who haven't
+    # picked one, and what's posted for everyone (the fserv bot).
+    names += ("<details class='inner'><summary>" + T("admin_setup_lang") + " <span class='pk'>"
+              + esc(i18n.LANGUAGE_NAMES.get(s["DEFAULT_LANG"], s["DEFAULT_LANG"])) + "</span></summary>"
+              + "".join(radio_row("default_lang", l, s["DEFAULT_LANG"] == l, esc(i18n.LANGUAGE_NAMES[l])) for l in i18n.LANGUAGES)
+              + "<p class='sub'><small>" + T("admin_setup_lang_note") + "</small></p></details>")
+    # Announcing: the timer (minutes here, seconds in config.py), and
+    # "Announce now" (a button of this form sent to /admin/announce).
+    import announcer
+    st = announcer.status()
+    every_min = max(1, s["REANNOUNCE_INTERVAL"] // 60)
+    when = (T("admin_announce_pending") if st["pending"] else
+            T("admin_announce_never") if st["ago"] is None else
+            T("admin_announce_ago", ago=_ago(st["ago"], lang), next=_ago(st["next_in"], lang)))
+    ann = ("<details class='inner'><summary>" + T("admin_setup_announce") + " <span class='pk'>"
+           + T("admin_announce_every", n=every_min) + "</span></summary>"
+           "<label>" + T("admin_setup_announce_min") + "<br><input name='announce_min' type='number' min='1' max='1440' value='"
+           + str(every_min) + "'></label>"
+           "<p class='sub'><small>" + T("admin_setup_announce_note") + "</small></p>"
+           "<label class='opt'><input type='checkbox' name='lxmf_stamps' value='1'"
+           + (" checked" if s.get("LXMF_STAMPS") else "") + "> " + T("admin_setup_stamps") + "</label>"
+           "<p class='sub'><small>" + T("admin_setup_stamps_note") + "</small></p>"
+           + _stamps_status(T) +
+           "<p class='sub'>" + esc(when) + "</p>"
+           "<button type='submit' class='plain' formaction='/admin/announce' formnovalidate>"
+           + T("admin_announce_now") + "</button>"
+           "</details>")
     w = s["CREDIT_WEIGHTS"]
     files = ("<details class='inner'><summary>" + T("admin_setup_files") + " <span class='pk'>"
              + T("admin_setup_" + eco).split(" — ")[0] + "</span></summary>"
@@ -636,12 +664,16 @@ def _render_admin_setup_section(lang, pw, notice=""):
                 + "> " + T("admin_setup_keep_awake") + "</label>"
                 "<p class='sub'><small>" + T("admin_setup_keep_awake_note")
                 + ("" if aw["possible"] else " " + T("admin_setup_awake_none")) + "</small></p>"
+                "<input type='hidden' name='ld_shown' value='1'>"
+                "<label class='opt'><input type='checkbox' name='local_discovery' value='1'"
+                + (" checked" if s.get("LOCAL_DISCOVERY", True) else "") + "> " + T("admin_setup_local_discovery") + "</label>"
+                "<p class='sub'><small>" + T("admin_setup_local_discovery_note") + _auto_peers(T) + "</small></p>"
                 "</details>")
     return ("<h2 class='sub'>" + T("admin_setup_header") + "</h2>" + notice
             + "<p class='sub'>" + T("admin_setup_intro") + "</p>"
             "<form method='POST' action='/admin/setup' class='post-form setup' autocomplete='off'>"
             "<input type='hidden' name='admin_pass' value='" + esc(pw) + "'>"
-            + names + files + store + comp + access + feats
+            + names + ann + files + store + comp + access + feats
             + "<button type='submit'>" + T("admin_setup_save") + "</button></form>"
             "<script>(function(){var w=document.getElementById('setupw');function f(){"
             "var c=document.querySelector(\"input[name=economy]:checked\");var on=c&&c.value==='custom';"
@@ -1075,10 +1107,10 @@ async def _r_post_admin_setup(reader, writer, method, path, headers, ip, identif
         changes, bad = stump_settings.parse_form(fields)
         later = []
         if bad:
-            label = {"node_name": "admin_setup_node", "bot_name": "admin_setup_bot",
+            label = {"node_name": "admin_setup_node", "bot_name": "admin_setup_bot", "default_lang": "admin_setup_lang",
                      "greeting": "admin_setup_names", "economy": "admin_setup_files",
                      "auth_mode": "admin_setup_access",
-                     "storage_mb": "admin_setup_storage"}.get(bad) or "admin_setup_w_" + bad[2:]
+                     "storage_mb": "admin_setup_storage", "announce_min": "admin_setup_announce"}.get(bad) or "admin_setup_w_" + bad[2:]
             msg = i18n.t("admin_setup_invalid", lang, field=i18n.t(label, lang).split(" (")[0])
         else:
             before = stump_settings.current()
@@ -1094,7 +1126,8 @@ async def _r_post_admin_setup(reader, writer, method, path, headers, ip, identif
         labels = {"NODE_NAME": "admin_setup_node", "BOT_NAME": "admin_setup_bot",
                   "MESH_GREETING": "admin_setup_names", "FEATURES": "admin_setup_features",
                   "CREDIT_WEIGHTS": "admin_setup_files", "AUTH_MODE": "admin_setup_access",
-                  "PC_STORAGE_MB": "admin_setup_storage", "PC_KEEP_AWAKE": "admin_setup_computer"}
+                  "PC_STORAGE_MB": "admin_setup_storage", "PC_KEEP_AWAKE": "admin_setup_computer",
+                  "REANNOUNCE_INTERVAL": "admin_setup_announce"}
         what = ", ".join(i18n.t(labels.get(k, k), lang).split(" (")[0] for k in later)
         notice = "<p class='sub'><b>" + billboard._esc(msg or i18n.t("admin_setup_later", lang, what=what)) + "</b></p>"
         names = fserv._list_files() if fserv.sd_ok else []
@@ -1144,6 +1177,40 @@ async def _r_post_admin_radioretry(reader, writer, method, path, headers, ip, id
         names = fserv._list_files() if fserv.sd_ok else []
         notice = "<p class='sub'>" + billboard._esc(msg) + "</p>"
         await B._send(writer, "200 OK", B._page(notice + _render_admin_file_list_page(lang, names, pw)))
+
+
+def _ago(s, lang):
+    """A duration for people: "45 s", "3 min", "2 h"."""
+    s = int(s or 0)
+    if s < 90:
+        return "%d s" % s
+    if s < 90 * 60:
+        return "%d min" % ((s + 30) // 60)
+    return "%d h" % ((s + 1800) // 3600)
+
+
+async def _r_post_admin_announce(reader, writer, method, path, headers, ip, identifier, secure):
+    # /admin's "Announce now": the LXMF address (and the Stump beacon) at
+    # once, at most every announcer.NOW_GAP seconds (the radio's airtime).
+    length = int(headers.get("content-length", "0"))
+    body = await B._read_small_body(reader, length)
+    fields = {}
+    for kv in webtext.text(body).split("&"):
+        parts = kv.split("=", 1)
+        if len(parts) == 2:
+            fields[parts[0]] = billboard._url_decode(parts[1])
+    pw = fields.get("admin_pass", "")
+    if not B._admin_ok(pw, identifier):
+        await B._send(writer, "403 Forbidden", "Invalid admin password", "text/plain")
+        return
+    import announcer
+    lang = i18n.get_lang(identifier)
+    ok, wait = announcer.request()
+    msg = (i18n.t("admin_announce_asked", lang) if ok else
+           i18n.t("admin_announce_wait", lang, s=wait))
+    names = fserv._list_files() if fserv.sd_ok else []
+    notice = "<p class='sub'><b>" + billboard._esc(msg) + "</b></p>"
+    await B._send(writer, "200 OK", B._page(notice + _render_admin_file_list_page(lang, names, pw)))
 
 
 async def _r_post_admin_radiochat(reader, writer, method, path, headers, ip, identifier, secure):
@@ -1364,6 +1431,26 @@ async def _r_post_admin_plugins(reader, writer, method, path, headers, ip, ident
         await B._send(writer, "200 OK", B._page(notice + _render_admin_file_list_page(lang, names, pw)))
 
 
+async def _r_post_admin_panel(reader, writer, method, path, headers, ip, identifier, secure):
+    """A form from a plugin's own /admin section (plugins.admin_panel)."""
+    length = int(headers.get("content-length", "0"))
+    body = await B._read_small_body(reader, length)
+    fields = {}
+    for kv in webtext.text(body).split("&"):
+        parts = kv.split("=", 1)
+        if len(parts) == 2:
+            fields[billboard._url_decode(parts[0])] = billboard._url_decode(parts[1])
+    pw = fields.get("admin_pass", "")
+    if not B._admin_ok(pw, identifier):
+        await B._send(writer, "403 Forbidden", "Invalid admin password", "text/plain")
+        return
+    lang = i18n.get_lang(identifier)
+    msg = plugins.admin_panel_post(fields.get("plugin", ""), fields, lang)
+    names = fserv._list_files() if fserv.sd_ok else []
+    notice = "<p class='sub'>" + billboard._esc(msg) + "</p>" if msg else ""
+    await B._send(writer, "200 OK", B._page(notice + _render_admin_file_list_page(lang, names, pw)))
+
+
 async def _r_post_admin_logout(reader, writer, method, path, headers, ip, identifier, secure):
     length = int(headers.get("content-length", "0"))
     body = await B._read_small_body(reader, length)
@@ -1507,6 +1594,8 @@ async def route(reader, writer, method, path, headers, ip, identifier, secure):
         await _r_post_admin_setup(reader, writer, method, path, headers, ip, identifier, secure)
     elif method == "POST" and path.startswith("/admin/poweroff"):
         await _r_post_admin_poweroff(reader, writer, method, path, headers, ip, identifier, secure)
+    elif method == "POST" and path.startswith("/admin/announce"):
+        await _r_post_admin_announce(reader, writer, method, path, headers, ip, identifier, secure)
     elif method == "POST" and path.startswith("/admin/radioretry"):
         await _r_post_admin_radioretry(reader, writer, method, path, headers, ip, identifier, secure)
     elif method == "POST" and path.startswith("/admin/radiochat"):
@@ -1521,6 +1610,8 @@ async def route(reader, writer, method, path, headers, ip, identifier, secure):
         await _r_post_admin_layout(reader, writer, method, path, headers, ip, identifier, secure)
     elif method == "POST" and (path.startswith("/admin/theme") or path.startswith("/admin/tools")):
         await _r_post_admin_theme(reader, writer, method, path, headers, ip, identifier, secure)
+    elif method == "POST" and path.startswith("/admin/panel"):
+        await _r_post_admin_panel(reader, writer, method, path, headers, ip, identifier, secure)
     elif method == "POST" and path.startswith("/admin/plugins"):
         await _r_post_admin_plugins(reader, writer, method, path, headers, ip, identifier, secure)
     elif method == "POST" and path.startswith("/admin/logout"):
@@ -1534,3 +1625,38 @@ async def route(reader, writer, method, path, headers, ip, identifier, secure):
     else:
         return False
     return True
+
+
+def _stamps_status(T):
+    """With stamps on: what this Stump did about them (made, tickets kept,
+    contacts asking more than it can make)."""
+    try:
+        from urns import lxmf
+        if not lxmf.STAMPS[0]:
+            return ""
+        r = lxmf.ROUTER[0]
+        if r is None:
+            return ""
+    except Exception:
+        return ""
+    import billboard
+    names = []
+    for h in list(r.unstamped)[:5]:
+        p = r.peers.get(h) or {}
+        names.append(billboard._esc(p.get("name") or ("<" + h.hex()[:8] + ">")))
+    out = "<p class='sub'><small>" + T("admin_stamps_status", made=r.stamps_made, tickets=len(r.tickets)) + "</small></p>"
+    if names:
+        out += "<p class='sub'><small>" + T("admin_stamps_unstamped", names=", ".join(names)) + "</small></p>"
+    return out
+
+
+def _auto_peers(T):
+    """How many Reticulum apps the local-network discovery has found now."""
+    try:
+        from urns.transport import Transport
+        for i in Transport.interfaces:
+            if type(i).__name__ == "AutoInterface" and i.online:
+                return " " + T("admin_auto_peers", n=len(i.peers))
+    except Exception:
+        pass
+    return ""

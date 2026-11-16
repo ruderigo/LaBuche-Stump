@@ -11,6 +11,11 @@
 # for exactly the people this is built for. Every style below is a
 # system font stack or plain CSS, nothing fetched.
 
+try:
+    from keepalive import doing as _doing
+except ImportError:
+    def _doing(label):
+        pass
 import os
 import ujson as json
 import uasyncio as asyncio
@@ -30,7 +35,6 @@ import guard     # ("settings" is a local name in places here)
 import conn      # the connections' deadlines and limits
 import ubinascii
 import keepalive  # a rescue start, the watchdog's last restart
-import propagation
 import stump_tls as tls  # not "tls": MicroPython has a built-in module by that name
 import webtext
 
@@ -40,6 +44,97 @@ try:
     from config import BOT_NAME
 except ImportError:
     BOT_NAME = "BarKeep"
+
+
+# -- BarKeep posts for the plugins (plugin API 4, 1.0.0-beta.61) --------------
+# Every plugin line to a room goes through here: ctx.post() while a chat
+# line is handled, stump.post() from anywhere (a timer, a poll closing, a
+# bot). Each plugin gets PLUGIN_POSTS_PER_MIN lines in any rolling minute;
+# a line over that waits in a short queue and goes out as soon as the
+# minute allows, so a plugin never has to retry. With the queue full, the
+# new line is refused (False) and logged once. wait=False: refused at once
+# when over the budget, not queued (a plugin counting its refusals, as the
+# Bavard test bench does).
+import time
+PLUGIN_POSTS_PER_MIN = 6
+PLUGIN_POST_QUEUE = 3
+PLUGIN_POST_WINDOW_MS = 60000
+_plugin_sent = {}     # plugin -> [tick_ms of each line in the last minute]
+_plugin_queue = {}    # plugin -> [(nick, room, text)] waiting for the minute
+_plugin_full = {}     # plugin -> True once "queue full" is logged (until it drains)
+
+
+def _plugin_room_free(plugin, now):
+    sent = [t for t in _plugin_sent.get(plugin, ()) if time.ticks_diff(now, t) < PLUGIN_POST_WINDOW_MS]
+    _plugin_sent[plugin] = sent
+    return len(sent) < PLUGIN_POSTS_PER_MIN
+
+
+_lora_warned = {}     # (plugin, room) -> True once BarKeep has warned about it
+
+
+def _plugin_say(plugin, nick, room, text, now):
+    _plugin_sent.setdefault(plugin, []).append(now)
+    if (plugin, room) not in _lora_warned and room != rrc.MESH_ROOM:
+        try:
+            import rooms
+            if rooms.scope(room) == "lora":
+                _lora_warned[(plugin, room)] = True
+                rrc.post(room, BOT_NAME, "⚠ " + i18n.t("room_bot_lora", None, bot=rrc.bot_nick(nick), room=room), bot=True)
+        except Exception as e:
+            print("[barkeep] room scope check failed:", e)
+    return rrc.post(room, rrc.bot_nick(nick), text[:rrc.MAX_MESSAGE_LEN], bot=True) is not None
+
+
+def plugin_post(plugin, nick, room, text, wait=True):
+    """A plugin's line in a room, as nick: True if it was posted or is
+    waiting its turn, False if refused (nothing to say, the plugin's
+    queue full, or over the budget with wait=False)."""
+    text = str(text) if text else ""
+    if not text:
+        return False
+    room = room or rrc.DEFAULT_ROOM
+    now = plugins._now_ms()
+    q = _plugin_queue.get(plugin)
+    if not q and _plugin_room_free(plugin, now):
+        return _plugin_say(plugin, nick, room, text, now)
+    if not wait:
+        return False
+    q = _plugin_queue.setdefault(plugin, [])
+    if len(q) >= PLUGIN_POST_QUEUE:
+        if not _plugin_full.get(plugin):
+            _plugin_full[plugin] = True
+            plugins._log(plugin, "over its posting budget (%d a minute, %d waiting); refusing lines"
+                         % (PLUGIN_POSTS_PER_MIN, PLUGIN_POST_QUEUE))
+        return False
+    q.append((nick, room, text))
+    return True
+
+
+def plugin_posts_tick():
+    """Sends the lines waiting for their minute (plugins.scheduler_loop,
+    once a second)."""
+    if not _plugin_queue:
+        return
+    now = plugins._now_ms()
+    for plugin in list(_plugin_queue):
+        q = _plugin_queue[plugin]
+        while q and _plugin_room_free(plugin, now):
+            nick, room, text = q.pop(0)
+            try:
+                _plugin_say(plugin, nick, room, text, now)
+            except Exception as e:
+                plugins._log(plugin, "a waiting line failed: %r" % e)
+        if not q:
+            del _plugin_queue[plugin]
+            _plugin_full.pop(plugin, None)
+
+
+def plugin_posts_reset():
+    """Forgets every plugin's minute and queue (tests)."""
+    _plugin_sent.clear()
+    _plugin_queue.clear()
+    _plugin_full.clear()
 
 BARKEEP_ART = (
     "    )  (\n"
@@ -366,6 +461,25 @@ h2{
   display:grid; gap:10px; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));
   margin-top:14px;
 }
+.panel.addr{text-align:center;}
+.panel.addr .qr{background:#fff; display:inline-block; padding:6px; border-radius:6px; line-height:0;}
+.panel.addr .qr svg{width:min(240px,70vw); height:auto;}
+.panel.addr label{display:block; margin-top:12px; color:var(--muted); font-size:.85rem;}
+.addr-long{font-family:monospace; font-size:.95rem; width:100%; max-width:24em; text-align:center; padding:8px;
+  background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:6px;}
+.addr-name{font-weight:bold; margin:10px 0 0;}
+.addr-open{display:inline-block; margin-top:8px;}
+.addr-pick{display:flex; justify-content:center; gap:6px; margin:0 0 10px;}
+.addr-pick label{margin:0; padding:6px 12px; border:1px solid var(--border); border-radius:6px; cursor:pointer;
+  color:var(--text); font-size:.9rem;}
+.qk{position:absolute; opacity:0; pointer-events:none;}
+#qk-ff:checked ~ .addr-pick label[for='qk-ff'], #qk-lx:checked ~ .addr-pick label[for='qk-lx']{
+  background:var(--panel-2); border-color:var(--accent, var(--text)); font-weight:bold;}
+#qk-ff:focus-visible ~ .addr-pick label[for='qk-ff'], #qk-lx:focus-visible ~ .addr-pick label[for='qk-lx']{outline:2px solid;}
+.panel.addr .qr-lx, .addr-note-lx{display:none;}
+#qk-lx:checked ~ .qr-ff, #qk-lx:checked ~ .addr-note-ff{display:none;}
+#qk-lx:checked ~ .qr-lx{display:inline-block;}
+#qk-lx:checked ~ .addr-note-lx{display:block;}
 .link-tile{
   display:flex; flex-direction:column; text-decoration:none;
   background:var(--panel-2); border:1px solid var(--border); border-radius:6px;
@@ -482,6 +596,14 @@ _ICON_ABOUT = (
     "stroke-width='1.4'/></svg>"
 )
 
+_ICON_ADDRESS = (
+    "<svg viewBox='0 0 24 24' width='24' height='24' fill='none' "
+    "stroke='currentColor' stroke-width='1.6' stroke-linecap='round' "
+    "stroke-linejoin='round'><rect x='3.5' y='3.5' width='6' height='6' rx='1'/>"
+    "<rect x='14.5' y='3.5' width='6' height='6' rx='1'/><rect x='3.5' y='14.5' width='6' height='6' rx='1'/>"
+    "<path d='M14.5 14.5h2.5v2.5M20.5 14.5v.01M14.5 20.5h.01M17.5 17.5h3v3h-3z'/></svg>"
+)
+
 _ICON_HOME = (
     "<svg viewBox='0 0 24 24' width='24' height='24' fill='none' "
     "stroke='currentColor' stroke-width='1.6' stroke-linecap='round' "
@@ -538,6 +660,7 @@ _HOME_TILES = (
     ("board", "billboard", "/billboard", _ICON_BOARD, "nav_board", "tile_board_sub"),
     ("files", "files", "/files", _ICON_FILES, "nav_files", "tile_files_sub"),
     ("tools", None, "/tools", _ICON_TOOLS, "nav_tools", "tile_tools_sub"),
+    ("address", None, "/address", _ICON_ADDRESS, "tile_address", "tile_address_sub"),
     ("about", "about", "/about", _ICON_ABOUT, "nav_about", "tile_about_sub"),
 )
 
@@ -566,8 +689,9 @@ def home_tile_items(lang, all=False):
     return [items[k] for k in layout.tiles(keys, all=all)]
 
 
-def _page(body):
-    return ("<!DOCTYPE html>" + theme.html_open() + "<head><meta name='viewport' "
+def _page(body, title=None):
+    return ("<!DOCTYPE html>" + theme.html_open() + "<head>"
+             + ("<title>" + webtext.esc(title) + "</title>" if title else "") + "<meta name='viewport' "
              "content='width=device-width, initial-scale=1'>"
              "<style>" + STYLE + "</style>"
              "<script>" + theme.startup_script() + "</script>"
@@ -787,6 +911,11 @@ def _process_command(text, identifier, lang):
     return _librarian(cmd, lang)[0]
 
 
+def _stump_name():
+    """The name given to this Stump, for the home page's title and tab."""
+    return (rrc.NODE or {}).get("name") or "Stump"
+
+
 def _render_chat_page(lang):
     """The home page: logo, title, language switcher, and a tile for
     each feature this node offers (see features.py). The Concierge chat
@@ -799,7 +928,7 @@ def _render_chat_page(lang):
     if brand is None:
         return (
             "<div id='site-logo'><pre>" + BARKEEP_ART + "</pre></div>"
-            "<h1>Stump</h1>"
+            "<h1>" + webtext.esc(_stump_name()) + "</h1>"     # its own name (1.0.0-beta.64)
             + _lang_switcher(lang, "/")
             + _home_tiles(lang)
         )
@@ -994,16 +1123,18 @@ def _check_admin_pw_now(pw):
     admin route still exists and refuses.""" 
     ident = plugins.service_lookup("identity")
     if ident is None:
-        if keepalive.mode() == "rescue":
-            # A rescue start loads no plugins: the same passwords, read
-            # where stumpid and fservbot read them (config.py), fail-closed.
-            try:
-                import config
-                want = getattr(config, "AUTH_ADMIN_PASSWORD", "") or getattr(config, "FSERVBOT_OP_PASSWORD", "")
-            except ImportError:
-                want = ""
-            return bool(want) and webtext.same(pw, want)
-        return False
+        # No stumpid running (a rescue start loads no plugins; or it
+        # failed to start, or was switched off): the same passwords, read
+        # where stumpid and fservbot read them (config.py), fail-closed.
+        # Before 1.0.0-beta.73 only a rescue start did this: with stumpid
+        # down, /admin -- where it's turned back on -- refused every
+        # password.
+        try:
+            import config
+            want = getattr(config, "AUTH_ADMIN_PASSWORD", "") or getattr(config, "FSERVBOT_OP_PASSWORD", "")
+        except ImportError:
+            want = ""
+        return bool(want) and webtext.same(pw, want)
     try:
         return bool(ident.check_admin_password(pw))
     except Exception as e:
@@ -1893,7 +2024,7 @@ def _render_about_page(lang):
         "<h2>" + i18n.t("about_setups_h2", lang) + "</h2>"
         "<p>" + i18n.t("about_setups_intro", lang) + "</p>"
         "<div class='info-tiles'>"
-        "<div class='info-tile'><span>ESP32-S3-CAM + Heltec V3</span>"
+        "<div class='info-tile'><span>ESP32-S3-CAM / ESP32-WROVER + Heltec V3</span>"
         "<small>" + i18n.t("about_setup1_desc", lang) + "</small></div>"
         "<div class='info-tile'><span>macOS / Windows / Linux + Heltec V3</span>"
         "<small>" + i18n.t("about_setup2_desc", lang) + "</small></div>"
@@ -1933,7 +2064,7 @@ def _render_about_page(lang):
         "<div class='panel'>"
         "<p>" + i18n.t("about_creator_p", lang) + "</p>"
         "<div class='links-grid'>"
-        "<a class='link-tile' href='https://github.com/ruderigo/LaBuche-Stump' target='_blank' rel='noopener'>"
+        "<a class='link-tile' href='https://github.com/ruderigo/SandBox_Stump_On' target='_blank' rel='noopener'>"
         "<div class='title'>LaBuche-Stump</div><div class='desc'>" + i18n.t("about_link_stump_desc", lang) + "</div></a>"
         "<a class='link-tile' href='https://github.com/ruderigo/FireFly-Android' target='_blank' rel='noopener'>"
         "<div class='title'>FireFly-Android</div><div class='desc'>" + i18n.t("about_link_android_desc", lang) + "</div></a>"
@@ -1997,7 +2128,7 @@ def _render_about_page(lang):
 
     return (
         "<pre class='art'>" + BARKEEP_ART + "</pre>"
-        "<h1 class='doctitle'>Projet Stump &amp; Fireflies</h1>"
+        "<h1 class='doctitle'>LaBuche-Stump &amp; Fireflies</h1>"
         + i18n.switcher_html(lang, "/about") +
         "<p class='tagline'>" + i18n.t("about_tagline", lang) + "</p>"
         + tabs +
@@ -2008,6 +2139,99 @@ def _render_about_page(lang):
         + _release_line()
         + script
     )
+
+
+_QR = {}          # {link: its QR code's SVG}: made once (about a second on a CAM)
+
+
+def _address_qr(addr):
+    svg = _QR.get(addr)
+    if svg is None:
+        import qr
+        # Kept: this address's codes (the page's two). Another address
+        # (or the name changed): start again.
+        a = addr[7:39] if "://" in addr else addr
+        if any((k[7:39] if "://" in k else k) != a for k in _QR) or len(_QR) >= 2:
+            _QR.clear()
+        svg = _QR[addr] = qr.svg(addr)
+    return svg
+
+
+def _key_hex(key):
+    """The node's base64url public key as lowercase hex, or "" if it isn't
+    64 bytes."""
+    import ubinascii
+    try:
+        raw = ubinascii.a2b_base64((key + "=" * (-len(key) % 4)).replace("-", "+").replace("_", "/"))
+    except Exception:
+        return ""
+    return ubinascii.hexlify(raw).decode() if len(raw) == 64 else ""
+
+
+def lxma_link(node):
+    """The second QR code on /address (1.0.0-beta.53), for LXMF apps that
+    don't know Stumps: lxma://<address>:<public key, 128 hex>, Columba's
+    contact format (its IdentityQrCodeUtils: lowercase hex, exactly 32 and
+    128 characters). "" without a key. Sideband has no contact QR code (it
+    takes the pasted address) and MeshChat none yet (it learns peers from
+    announces)."""
+    addr, kh = node.get("lxmf") or "", _key_hex(node.get("key") or "")
+    return "lxma://" + addr + ":" + kh if len(addr) == 32 and kh else ""
+
+
+def address_link(node):
+    """What /address's QR code holds (since 1.0.0-beta.52, asked by the
+    FireFly team): lxmf://<address>?stump=<name>&key=<public key>. "stump"
+    says it's a Stump, and its name, before any beacon arrives; "key" (the
+    64-byte public key, base64url) lets an app check it against the address
+    and reach the Stump without an announce. The plain address when
+    there's no key (docs/CLIENT_QUICKSTART.md, Addresses)."""
+    addr, key = node.get("lxmf") or "", node.get("key") or ""
+    if not key:
+        return addr
+    return "lxmf://" + addr + "?stump=" + _url_encode(node.get("name") or "") + "&key=" + key
+
+
+def _render_address_page(lang):
+    """This Stump's LXMF address, to add it in an app (FireFly, Sideband...)
+    at once instead of waiting to hear it announce itself: a QR code of
+    its link (address_link: the address, that it's a Stump, its name and
+    its key), the plain address to copy (what any app's "add address"
+    takes), and its short form (the first 8, as logs and lists show it: to
+    recognise it, not to reach it)."""
+    node = rrc.NODE or {}
+    addr, name = node.get("lxmf") or "", node.get("name") or ""
+    esc = billboard._esc
+    head = ("<h1>" + i18n.t("addr_title", lang) + "</h1>" + i18n.switcher_html(lang, "/address")
+            + "<p class='sub'>" + i18n.t("addr_intro", lang) + "</p>")
+    if len(addr) != 32:
+        body = "<div class='panel'><p>" + i18n.t("addr_not_ready", lang) + "</p></div>"
+    else:
+        lx = lxma_link(node)
+        if lx:
+            # Two codes, one shown: a CSS switch (radio buttons), no script.
+            codes = ("<input type='radio' name='qk' id='qk-ff' class='qk' checked>"
+                     "<input type='radio' name='qk' id='qk-lx' class='qk'>"
+                     "<div class='addr-pick'><label for='qk-ff'>" + i18n.t("addr_for_ff", lang) + "</label>"
+                     "<label for='qk-lx'>" + i18n.t("addr_for_lx", lang) + "</label></div>"
+                     "<div class='qr qr-ff'>" + _address_qr(address_link(node)) + "</div>"
+                     "<div class='qr qr-lx'>" + _address_qr(lx) + "</div>"
+                     "<p class='sub addr-note-ff'>" + i18n.t("addr_note_ff", lang) + "</p>"
+                     "<p class='sub addr-note-lx'>" + i18n.t("addr_note_lx", lang) + "</p>")
+        else:
+            codes = "<div class='qr'>" + _address_qr(address_link(node)) + "</div>"
+        body = ("<div class='panel addr'>" + codes
+                + ("<p class='addr-note-ff'><a class='addr-open' href='" + _attr_esc(address_link(node)) + "'>" + i18n.t("addr_open", lang) + "</a></p>"
+                   if node.get("key") else "")
+                + ("<p class='addr-name'>" + esc(name) + "</p>" if name else "") +
+                "<label for='addr-long'>" + i18n.t("addr_long", lang) + "</label>"
+                "<input id='addr-long' class='addr-long' readonly value='" + addr + "' onclick='this.select()' "
+                "aria-label='" + esc(i18n.t("addr_long", lang)) + "'>"
+                "<p class='sub'>" + i18n.t("addr_short", lang) + " <code>&lt;" + addr[:8] + "&gt;</code> &middot; "
+                + i18n.t("addr_short_note", lang) + "</p>"
+                "</div>"
+                "<p class='sub'>" + i18n.t("addr_how", lang) + "</p>")
+    return head + body + _nav_except(lang, "address") + _release_line()
 
 
 def _render_billboard_page(lang):
@@ -2456,13 +2680,25 @@ async def _r_get_rrc_poll(reader, writer, method, path, headers, ip, identifier,
             "hello": "required",
             "topic": i18n.t("hello_required", i18n.get_lang(identifier))}), "application/json")
         return
+    import mods
+    no = mods.total_refusal(identifier, i18n.get_lang(identifier))
+    if no:
+        # Banned from the chat altogether (mods.py): nothing to read.
+        rrc._users.pop(identifier, None)
+        await _send(writer, "200 OK", json.dumps({
+            "room": rrc.DEFAULT_ROOM, "nick": "", "rooms": [], "messages": [], "dms": [],
+            "users": [], "stumps": [], "node": rrc.NODE, "registered": False, "renamed": {},
+            "banned": True, "topic": no}), "application/json")
+        return
     user = rrc.touch_user(identifier)
     # The server's idea of which room this client is in wins --
     # /join from another tab, or a room that has since vanished,
     # both need to be reflected back rather than silently
     # leaving the client polling a room it isn't in.
     actual = user["room"]
-    if not rrc.room_exists(actual) or not rrc.room_allows(identifier, actual):
+    import mods
+    if (not rrc.room_exists(actual) or not rrc.room_allows(identifier, actual)
+            or mods.join_refusal(identifier, actual)):         # banned or kicked: back to #main
         actual = rrc.DEFAULT_ROOM
         rrc.touch_user(identifier, room=actual)
     if actual != q_room:
@@ -2567,11 +2803,16 @@ async def _r_get_codecs(reader, writer, method, path, headers, ip, identifier, s
     # Streamed in chunks: opus.wasm is 333 KB, and reading it whole
     # needed one contiguous 333 KB allocation -- a MemoryError on a
     # fragmented heap, right when someone taps play.
-    try:
-        size = os.stat("web/" + name)[6]
-        await _send_file(writer, "web/" + name, size, name, inline=True)
-    except OSError:
-        await _send(writer, "404 Not Found", "missing " + name, "text/plain")
+    # In flash on a CAM; on the SD card where flash is short (a 4 MB
+    # WROVER board keeps them in <card>/web: 1.0.0-beta.56).
+    for where in ("web/" + name, fserv.SD_MOUNT + "/web/" + name):
+        try:
+            size = os.stat(where)[6]
+        except OSError:
+            continue
+        await _send_file(writer, where, size, name, inline=True)
+        return
+    await _send(writer, "404 Not Found", "missing " + name, "text/plain")
 
 
 
@@ -3122,7 +3363,7 @@ async def _r_plugin_page(reader, writer, method, path, headers, ip, identifier, 
 async def _r_default(reader, writer, method, path, headers, ip, identifier, secure):
     lang = i18n.get_lang(identifier)
     await _send(writer, "200 OK", _page(_render_chat_page(lang) + (
-        _ask_drawer(lang) if features.enabled("files") or features.enabled("billboard") else "")))
+        _ask_drawer(lang) if features.enabled("files") or features.enabled("billboard") else ""), _stump_name()))
 
 
 
@@ -3142,6 +3383,7 @@ async def _serve(reader, writer, secure=False):
             await _send(writer, "400 Bad Request", "Malformed request.", "text/plain")
             return
         method, path = parts[0], parts[1]
+        _doing("web " + method + " " + path.split("?")[0][:40])
         if path.startswith("/admin"):
             try:
                 writer._stump_no_store = True      # see _send
@@ -3251,6 +3493,8 @@ async def _serve(reader, writer, secure=False):
             await _r_get_lang(reader, writer, method, path, headers, ip, identifier, secure)
         elif method == "GET" and path.startswith("/about"):
             await _r_get_about(reader, writer, method, path, headers, ip, identifier, secure)
+        elif method == "GET" and (path == "/address" or path.startswith("/address?")):
+            await _send(writer, "200 OK", _page(_render_address_page(i18n.get_lang(identifier))))
         elif method == "GET" and path.startswith("/tools.json"):
             await _r_get_tools_json(reader, writer, method, path, headers, ip, identifier, secure)
         elif path == "/hello" or path.startswith("/hello?"):

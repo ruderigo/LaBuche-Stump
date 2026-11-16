@@ -22,5 +22,5 @@ SD card: `python3 provisioner.py --upload-app PORT`. Everything else is
 in `Stump-README.md`.
 
 For a fresh setup, the release download from
-https://github.com/ruderigo/LaBuche-Stump/releases is the same thing
+https://github.com/ruderigo/SandBox_Stump_On/releases is the same thing
 in one zip.

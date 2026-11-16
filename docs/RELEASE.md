@@ -7,7 +7,7 @@ build-provenance attestation.
 
 ```
 sha256sum -c SHA256SUMS                       # the files are what was published
-gh attestation verify Stump-1.0.0-beta.21.zip --repo ruderigo/LaBuche-Stump
+gh attestation verify Stump-1.0.0-beta.21.zip --repo ruderigo/SandBox_Stump_On
 ```
 
 The second proves the file was built by this repository's release
@@ -30,8 +30,10 @@ compare it once with the one published in the repository. The release
 identity is `d88b72f6e0deb5991f5a5aed5f3f3cdd`. `MANIFEST.json` gives the size and SHA-256 of
 every file *inside* every zip, e.g. to check one file on a node.
 
-**Reproducible:** `python3 scripts/build_release.py <version> dist/` on
-the tagged commit gives byte-identical files: same `SHA256SUMS`.
+**Reproducible:** `python3 scripts/build_arborist.py dist/`, then
+`python3 scripts/build_release.py <version> dist/` on the tagged commit,
+gives byte-identical files: same `SHA256SUMS`. (The release zip carries
+`Arborist-<version>.html` when it's in `dist/`, so build it first.)
 
 ## Making a release
 

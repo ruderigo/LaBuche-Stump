@@ -81,14 +81,41 @@ def is_local(client_id):
         return str(client_id or "") in _LOCAL
 
 
+# No LoRa on the mesh: no radio on this Stump nor on any Stump it hears
+# (rrc_mesh.lora_status() "none"). #lora-mesh then lets no one in (web,
+# FireFly on Wi-Fi, an app over the local network): a line there would
+# reach no radio.
+# Set by rrc_mesh (rrc doesn't know the radio); unset, it's open.
+LORA_NONE = [None]
+
+
+def no_lora():
+    f = LORA_NONE[0]
+    try:
+        return bool(f and f())
+    except Exception:
+        return False
+
+
 def lora_allows(client_id):
-    """May this client be in #lora-mesh? Always, unless it's locked."""
+    """May this client be in #lora-mesh? Always, unless it's locked, or
+    there's no LoRa on the mesh: then no one (an app reaching this Stump
+    over the local network lands in #main, rrc_mesh)."""
+    cid = str(client_id or "")
+    if no_lora():
+        return False
+    if _is_lxmf(cid):
+        return True                    # an LXMF address: someone on the mesh
     if not LORA_LOCKED[0]:
         return True
-    cid = str(client_id or "")
-    if len(cid) == 32 and all(c in "0123456789abcdef" for c in cid):
-        return True                    # an LXMF address: someone on the mesh
     return is_local(cid) or cid in _lora_invited
+
+
+def lora_refusal(lang):
+    """The answer to someone #lora-mesh doesn't let in."""
+    if no_lora():
+        return tok_refused(MESH_ROOM, "no-lora", i18n.t("lora_none", lang))
+    return tok_refused(MESH_ROOM, "LoRa", i18n.t("lora_room_locked", lang))
 
 
 def room_allows(client_id, room):
@@ -281,6 +308,10 @@ def send_voice(client_id, to_nick, mode, audio):
     target = (to_nick or "").lstrip("~")
     if target.lower() == user["nick"].lower():
         return [i18n.t("msg_self", lang)]
+    import mods
+    no = mods.total_refusal(client_id, lang)
+    if no:
+        return ["✗ " + no]
     label = voice_label_ms(ms)
     ok, info = send_dm(user["nick"], target, label, audio=[mode, audio, ms])
     if not ok:
@@ -512,6 +543,72 @@ _stumps = set()
 MAX_STUMPS = 64
 
 
+# People whose app is a Stump app (FireFly...): it reads the Stump's own
+# lines, so packs that reword them for plain apps leave it alone. Known
+# when the identity proves itself the Stump-app way (/auth, /hello) or
+# its LXMF announce carries a "stump" tag (APP_TAG). LXMF address -> 1,
+# kept across restarts.
+APPS_FILE = "stump_apps.json"
+APPS_MAX = 500
+_apps = {}
+_apps_loaded = [False]
+APP_TAG = "stump"
+
+
+def _load_apps():
+    if not _apps_loaded[0]:
+        _apps_loaded[0] = True
+        try:
+            import store
+            d = store.load_json(APPS_FILE, {})
+            if isinstance(d, dict):
+                _apps.update(d)
+        except Exception:
+            pass
+
+
+def mark_app(lxmf_hex):
+    """This LXMF address uses a Stump app."""
+    if not lxmf_hex:
+        return
+    _load_apps()
+    if lxmf_hex in _apps:
+        return
+    while len(_apps) >= APPS_MAX:
+        _apps.pop(next(iter(_apps)))
+    _apps[lxmf_hex] = 1
+    try:
+        import store
+        store.save_json(APPS_FILE, _apps, "rrc")
+    except Exception:
+        pass
+
+
+def is_app(lxmf_hex):
+    _load_apps()
+    return lxmf_hex in _apps
+
+
+def app_tag_in(app_data):
+    """An LXMF announce from a Stump app: [name, cost, features, tag, ...]
+    with a tag starting "stump" (e.g. "stump:firefly/0.6"). Other apps'
+    announces stop at three items, or carry something else there."""
+    try:
+        b0 = app_data[0]
+        if not ((0x90 <= b0 <= 0x9f) or b0 == 0xdc):
+            return False
+        from urns import umsgpack
+        d = umsgpack.unpackb(app_data)
+        if isinstance(d, list) and len(d) > 3:
+            t = d[3]
+            if isinstance(t, bytes):
+                t = t.decode("utf-8", "ignore")
+            return isinstance(t, str) and t.startswith(APP_TAG)
+    except Exception:
+        pass
+    return False
+
+
 def is_stump(client_id):
     return client_id in _stumps
 
@@ -579,6 +676,64 @@ def clean_room(name):
     while "--" in slug:
         slug = slug.replace("--", "-")
     return canon(slug.strip("-"))
+
+
+# A nick or a Stump's name already in use here gets a tag, the way a person
+# would add something of their own (1.0.0-beta.60: it got a number,
+# "LaBuche1", which read like a second LaBuche). Made from who it is, so the
+# same person or Stump has the same tag on every Stump and after a restart.
+TAG_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"   # no 0/o, 1/l/i: read aloud without doubt
+
+
+def nick_tag(client_id, salt=0):
+    """Four characters from who it is: "k7q2"."""
+    cid = str(client_id)
+    h = 0
+    for ch in cid:
+        h = (h * 131 + ord(ch) + salt) & 0xFFFFFFFF
+    out = ""
+    for _ in range(4):
+        out += TAG_CHARS[h % len(TAG_CHARS)]
+        h //= len(TAG_CHARS)
+    # A digit and a letter at least, so it reads as a tag ("j3d5"), not a word.
+    if not any(c.isdigit() for c in out):
+        out = out[:2] + TAG_CHARS[23 + (h % 8)] + out[3]
+    return out
+
+
+def tagged_nick(nick, client_id, salt=0):
+    """nick-<tag>, within MAX_NICK_LEN."""
+    return nick[:MAX_NICK_LEN - 5] + "-" + nick_tag(client_id, salt)
+
+
+def bot_nick(nick):
+    """A plugin bot's name in the chat: its nick with this Stump's tag,
+    "Bavard-k7q2", the same on every Stump (from this Stump's LXMF
+    address), so two Stumps' bots of the same plugin tell apart
+    (1.0.0-beta.62). BarKeep itself, the Stump's own voice, isn't tagged."""
+    me = (NODE or {}).get("lxmf") or (NODE or {}).get("name") or "stump"
+    tag = "-" + nick_tag(me)
+    return nick if nick.endswith(tag) else nick[:MAX_NICK_LEN - 5] + tag
+
+
+def free_nick(nick, client_id, taken=None):
+    """nick if no one else goes by it, else nick-<tag> (another tag in the
+    unlikely case that one is taken too)."""
+    taken = taken or nick_taken
+    if not taken(nick, client_id):
+        return nick
+    for salt in range(8):
+        t = tagged_nick(nick, client_id, salt)
+        if not taken(t, client_id):
+            return t
+    return tagged_nick(nick, client_id, 99)
+
+
+def is_tagged_from(nick, base):
+    """Is nick base itself, or base with a tag?"""
+    b = base[:MAX_NICK_LEN - 5]
+    return nick == base or (nick.startswith(b + "-") and len(nick) == len(b) + 5
+                            and all(c in TAG_CHARS for c in nick[len(b) + 1:]))
 
 
 def default_nick(client_id):
@@ -686,8 +841,10 @@ def release_registered_nicks():
 def users_in_room(room):
     _prune_users()
     room = canon(room)
+    import mods
     return sorted(set(u["nick"] for cid, u in _users.items()
-                      if u["room"] == room and same_web(cid) is None and cid not in _hidden))
+                      if u["room"] == room and same_web(cid) is None and cid not in _hidden
+                      and not mods.total(cid)))
 
 
 # Who is in a shared room on the OTHER Stumps (#lora-mesh), as each told
@@ -739,6 +896,18 @@ def names_in_room(room):
     return users_in_room(room) + sorted(remote_names(room))
 
 
+def names_marked(room):
+    """names_in_room for /names: an op as "@nick", a mod as "%nick" (mods.py)."""
+    import mods
+    _prune_users()
+    room = canon(room)
+    here = {}
+    for cid, u in _users.items():
+        if u["room"] == room and same_web(cid) is None and cid not in _hidden and not mods.total(cid):
+            here[u["nick"]] = mods.mark(cid, room) + u["nick"]
+    return [here[n] for n in sorted(here)] + sorted(remote_names(room))
+
+
 # ---------------------------------------------------------------------
 # Rooms and messages
 # ---------------------------------------------------------------------
@@ -756,6 +925,8 @@ def room_exists(room):
 
 def topic(room, lang=None):
     room = canon(room)
+    if room == MESH_ROOM and no_lora():
+        return "⊘ " + i18n.t("lora_none", lang or i18n.DEFAULT_LANG)
     if room in _topics:
         return _topics[room]
     key = _DEFAULT_TOPIC_KEYS.get(room)
@@ -799,6 +970,11 @@ def post(room, nick, body, kind="msg", via=None, bot=False):
     body = _clean(body, MAX_MESSAGE_LEN)
     if not body:
         return None
+    if via and "@" in str(nick) and kind != "system":
+        # Someone on another Stump, muted or banned here (mods.py): not shown.
+        import mods
+        if mods.remote_hidden(room, nick, via):
+            return None
     msg = {"id": _next_id[0], "ts": time.time(), "nick": nick,
            "body": body, "kind": kind}
     if via:
@@ -1104,6 +1280,9 @@ def _speaks(text):
     return text[1:].split(" ", 1)[0].lower() in _SPEAKING_COMMANDS
 
 
+IDENTITY_COMMANDS = ("auth", "whoami", "admin", "invite")
+
+
 def handle_input(client_id, room, text):
     """
     Processes one line from a client -- either a /command or a message.
@@ -1128,6 +1307,21 @@ def handle_input(client_id, room, text):
     # where every line costs LoRa airtime. Commands that only answer the
     # sender (/help, /names...) aren't counted.
     guard.caller(client_id)
+    if text[:1] == "/":
+        import rooms
+        if rooms.is_command(text):
+            # /create, /setchan, /chanreq: the admin password inside, so
+            # before plugins (they never see it), never posted or logged.
+            return rooms.command(client_id, text, lang)
+        import mods
+        if mods.is_command(text):
+            # /op /mod /kick /mute /ban /mode...: the admin password may be
+            # inside, so the same way: never posted, never seen by plugins.
+            return mods.command(client_id, room, text, lang)
+    import mods
+    no = mods.total_refusal(client_id, lang)
+    if no and text.lower().split(" ", 1)[0] not in ("/help", "/?"):
+        return ["✗ " + no], DEFAULT_ROOM if room != DEFAULT_ROOM else None
     if _speaks(text) and not guard.allow("chat", client_id, CHAT_EVERY, CHAT_BURST):
         # Said in the log, so a "too fast" nobody expected can be traced
         # (who, which line).
@@ -1149,6 +1343,14 @@ def handle_input(client_id, room, text):
 
 def _handle_core(client_id, room, text, user, lang):
     if not text.startswith("/"):
+        if not room_allows(client_id, room):
+            # In #lora-mesh from before the LoRa went (or a client that
+            # didn't ask): not posted.
+            return [lora_refusal(lang)], None
+        import mods
+        no = mods.write_refusal(client_id, room, lang)
+        if no:
+            return ["✗ " + no], None       # banned, muted or kicked (mods.py)
         touch_user(client_id, room=room)
         posted = post(room, user["nick"], text)
         if posted is None:
@@ -1162,6 +1364,9 @@ def _handle_core(client_id, room, text, user, lang):
     arg = parts[1].strip() if len(parts) > 1 else ""
 
     if cmd == "help":
+        if arg.lower().lstrip("/") in ("mods", "mod", "op", "ops"):
+            import mods
+            return [i18n.t("mod_usage_" + c, lang) for c in mods.COMMANDS], None
         return help_lines(lang), None
 
     if cmd == "nick":
@@ -1173,8 +1378,14 @@ def _handle_core(client_id, room, text, user, lang):
         if str(client_id).startswith("p:") and new.lower() != client_id[2:]:
             # Logged into a registered profile: its nick is the profile's.
             return [i18n.t("nick_profile", lang, nick=user["nick"])], None
+        said = []
         if nick_taken(new, client_id):
-            return [i18n.t("nick_taken", lang, nick=new)], None
+            # Taken: theirs with a tag (always the same one for them).
+            want = new
+            new = free_nick(new, client_id)
+            if new.lower() == user["nick"].lower():
+                return [i18n.t("nick_already", lang)], None
+            said = [i18n.t("nick_tagged", lang, nick=want, tagged=new)]
         old = user["nick"]
         touch_user(client_id, nick=new, room=room)
         if client_id not in _hidden:          # (an app's greeting isn't news)
@@ -1188,7 +1399,7 @@ def _handle_core(client_id, room, text, user, lang):
                 rrc_mesh._one_name(lx, client_id)
             except Exception:
                 pass
-        return [], None
+        return said, None
 
     if cmd in ("join", "j"):
         if not arg:
@@ -1198,8 +1409,12 @@ def _handle_core(client_id, room, text, user, lang):
             return [err], None
         if target == room:
             return [tok_already(target, i18n.t("join_already", lang, room=target))], None
+        import mods
+        no = mods.join_refusal(client_id, target, lang)
+        if no:
+            return ["✗ " + no], None
         if not room_allows(client_id, target):
-            return [tok_refused(target, "LoRa", i18n.t("lora_room_locked", lang))], None
+            return [lora_refusal(lang)], None
         system(room, ev_leave(user["nick"]))
         touch_user(client_id, room=target)
         system(target, ev_join(user["nick"]))
@@ -1217,8 +1432,13 @@ def _handle_core(client_id, room, text, user, lang):
         return board_command(client_id, cmd, arg, lang), None
 
     if cmd == "rooms":
-        return [rooms_line(r, len(names_in_room(r)), topic(r, lang))
-                + ("  [LoRa]" if r == MESH_ROOM and LORA_LOCKED[0] else "") for r in room_names()], None
+        import rooms
+        def where(r):
+            if r == MESH_ROOM:
+                return "  [LoRa]" if LORA_LOCKED[0] and not no_lora() else ""
+            sc = rooms.scope(r) if r not in (DEFAULT_ROOM, CHAIN_ROOM) else "local"
+            return {"wifi": "  [Wi-Fi]", "lora": "  [LoRa ⚠]"}.get(sc, "")
+        return [rooms_line(r, len(names_in_room(r)), topic(r, lang)) + where(r) for r in room_names()], None
 
     if cmd == "lora":
         # /lora, /lora invite <nick>, /lora uninvite <nick>: who may use the
@@ -1245,12 +1465,16 @@ def _handle_core(client_id, room, text, user, lang):
         return [i18n.t("lora_room_" + sub + "d", lang, nick=who.strip())], None
 
     if cmd == "names":
-        return [names_line(room, names_in_room(room))], None
+        return [names_line(room, names_marked(room))], None
 
     if cmd == "topic":
         if not arg:
             t = topic(room, lang) or i18n.t("topic_none", lang)
             return [i18n.t("topic_show", lang, room=room, topic=t)], None
+        import mods
+        no = mods.write_refusal(client_id, room, lang) or mods.topic_refusal(client_id, room, lang)
+        if no:
+            return ["✗ " + no], None
         set_topic(room, arg)
         system(room, ev_topic(room, topic(room)))
         return [], None
@@ -1288,11 +1512,22 @@ def _handle_core(client_id, room, text, user, lang):
     if cmd == "me":
         if not arg:
             return [i18n.t("me_usage", lang)], None
+        import mods
+        no = mods.write_refusal(client_id, room, lang)
+        if no:
+            return ["✗ " + no], None
         touch_user(client_id, room=room)
         post(room, user["nick"], arg, kind="action")
         return [], None
 
     if cmd == "clear":
         return ["__CLEAR__"], None
+
+    if cmd in IDENTITY_COMMANDS:
+        # stumpid's, and it isn't running: said so, not "unknown command"
+        # (a client takes that as "this Stump has no /auth"), 1.0.0-beta.73.
+        why = plugins.why_not("stumpid")
+        if why:
+            return ["✗ " + i18n.t("identity_unavailable", lang, why=why)], None
 
     return [tok_unknown(cmd, i18n.t("unknown_command", lang, cmd=cmd))], None

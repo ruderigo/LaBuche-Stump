@@ -40,6 +40,8 @@ one plugged in. Every external call is wrapped so a missing tool or absent
 board produces an explicit, readable message instead of a stack trace.
 """
 
+import contextlib
+import io
 import json
 import re
 import os
@@ -88,7 +90,7 @@ KNOWN_BOARDS = {
     ("303a", "1001"): "ESP32-S3 with native USB — likely the Freenove CAM",
     ("303a", "0002"): "ESP32-S3 with native USB — likely the Freenove CAM",
     ("10c4", "ea60"): "CP2102 UART bridge — likely the Heltec V3",
-    ("1a86", "7523"): "CH340 UART bridge — likely the Heltec V3",
+    ("1a86", "7523"): "CH340 UART bridge — a Freenove ESP32-WROVER, or a Heltec V3",
 }
 
 # Substrings that mark a guess as pointing at the Heltec. Checked against
@@ -125,7 +127,7 @@ def _guess_board(vid, pid, device, description):
     if by_name == "native USB":
         return "native USB device — likely the Freenove CAM"
     if by_name == "UART bridge":
-        return "UART bridge device — likely the Heltec V3"
+        return "UART bridge device — a Heltec V3 or an ESP32-WROVER"
     return "unknown board"
 
 DEFAULT_RADIO = {
@@ -242,10 +244,16 @@ def release_lines(st=None):
 
 
 def board_release(port):
-    """STUMP_RELEASE of the firmware on a CAM, read from its
-    example_node.py over USB. None if it couldn't be read."""
+    """STUMP_RELEASE of the firmware on a Stump board, read from its
+    example_node.py (or .mpy) over USB. None if it couldn't be read."""
     code = ("r='?'\n"
-            "for p in ('example_node.py','/lib/example_node.py'):\n"
+            # A Stump image (image/README.md): the release is frozen in.
+            "try:\n"
+            "    import stump_image\n"
+            "    r=stump_image.RELEASE\n"
+            "except ImportError:\n"
+            "    pass\n"
+            "for p in (() if r!='?' else ('example_node.py','/lib/example_node.py')):\n"
             "    try:\n"
             "        for l in open(p):\n"
             "            if l.startswith('STUMP_RELEASE'):\n"
@@ -254,6 +262,30 @@ def board_release(port):
             "        break\n"
             "    except OSError:\n"
             "        pass\n"
+            # Compiled (.mpy, beta.56 on): no source line to read, but the
+            # release is the first a.b.c[-x.n] string after its name (not
+            # an IP: no dot on either side).
+            "if r=='?':\n"
+            "    import re\n"
+            "    for p in ('example_node.mpy','/lib/example_node.mpy'):\n"
+            "        try:\n"
+            "            with open(p,'rb') as f:\n"
+            "                b=f.read()\n"
+            "        except OSError:\n"
+            "            continue\n"
+            "        i=max(0,b.find(b'STUMP_RELEASE'))\n"
+            "        x=re.compile(b'[0-9]+[.][0-9]+[.][0-9]+(-[a-z]+[.][0-9]+)?')\n"
+            "        while i<len(b):\n"
+            "            m=x.search(b[i:])\n"
+            "            if not m:\n"
+            "                break\n"
+            "            v=m.group(0)\n"
+            "            j=i+b[i:].find(v)\n"
+            "            if b[j-1:j]!=b'.' and b[j+len(v):j+len(v)+1] not in (b'.',b'0',b'1',b'2',b'3',b'4',b'5',b'6',b'7',b'8',b'9'):\n"
+            "                r=v.decode()\n"
+            "                break\n"
+            "            i=j+len(v)\n"
+            "        break\n"
             "print('STUMP_RELEASE:'+r)\n")
     res = run(["mpremote", "connect", port, "exec", code], timeout=20)
     out = res[1] if res else ""
@@ -270,7 +302,7 @@ def release_check(port, folder=None):
     want = _folder_release(folder)
     have = board_release(port)
     if have is None:
-        return False, "couldn't read the board's release (is this a Stump CAM?)", None
+        return False, "couldn't read the board's release (is this a Stump board?)", None
     if want and have != want:
         return (False, "the board runs %s, this folder has %s: re-upload the Stump files" % (have, want),
                 have)
@@ -322,55 +354,58 @@ DEFAULT_CREDIT_WEIGHTS = {"video": 3, "music": 2, "document": 1, "other": 1}
 #    for f in sorted(Path('final_firmware').rglob('*')) if f.is_file()]"
 EXPECTED_FILE_HASHES = {
     "_sd_web/billboard.txt": "e3b0c44298fc1c14",
-    "admin_web.py": "06adba592d839878",
-    "barkeep.py": "6490366e67dedb11",
+    "admin_web.py": "333ca6d3e166b30e",
+    "announcer.py": "555c52b729947a67",
+    "barkeep.py": "fd00496da1b64610",
     "billboard.py": "73e95795f9430ea5",
     "boot_common.py": "dc95827c3989d1ca",
-    "captive_portal.py": "35cb3a279ecc42db",
-    "chain.py": "465cfed4657ce70f",
-    "config.py": "0e84493cd2e4069f",
+    "captive_portal.py": "d1820b686ce5364b",
+    "chain.py": "0aaf1cffd20c1c6c",
+    "config.py": "e7eaea890e2b39ee",
     "conn.py": "b17cf4fb4f80fbbf",
-    "discovery.py": "c1808c59c1452dda",
-    "docs/ARBORIST.md": "8321aadbfd7cf00a",
-    "docs/CHAIN.md": "775bf418753c82ba",
-    "docs/CLIENT_QUICKSTART.md": "ed1e68b24122136b",
-    "docs/COMMANDS.md": "d9147e44b6c0e386",
+    "discovery.py": "dabf766fa6524a71",
+    "docs/ARBORIST.md": "96ab05645318b667",
+    "docs/CHAIN.md": "ef67046589363f45",
+    "docs/CLIENT_QUICKSTART.md": "3c1616f8b440b666",
+    "docs/COMMANDS.md": "6e7a758629ad38f8",
     "docs/ENGINEERING_NOTES.md": "72f7d19d7c5f03a4",
-    "docs/FIELD_TEST.md": "0511af24e1bd4cf4",
+    "docs/FIELD_TEST.md": "e7f7b3878fda4de3",
     "docs/HIDDEN_FEATURES.md": "568bc132ab83a91b",
     "docs/HOME_BRANDING.md": "e1a1a9cf854dcdce",
     "docs/HTTPS_SETUP.md": "12cbbf2de7c38810",
-    "docs/PACKS.md": "2e89e3c28d80d72d",
-    "docs/PC.md": "b924bffc27091f02",
-    "docs/PLUGINS.md": "3f5b4a5ee6844305",
-    "example_node.py": "d9b7cb5af743c652",
+    "docs/PACKS.md": "acb8642931a96b42",
+    "docs/PC.md": "3c1f4e434e4f4dc2",
+    "docs/PLUGINS.md": "8085ca56b773b64a",
+    "example_node.py": "9c60bf616e901816",
     "features.py": "81e8af361c64a911",
-    "fserv.py": "14d07285fb7518d6",
-    "fservbot/plugin.json": "45f850380dede0af",
+    "fserv.py": "06b87b1d6fb95eb4",
+    "fservbot/plugin.json": "12b3c544160411e3",
     "guard.py": "526fac7536abfe7f",
-    "i18n.py": "f9336c9810074885",
-    "keepalive.py": "1c7c55ecb362d569",
-    "layout.py": "e91796a128fff08f",
+    "i18n.py": "d92e5801b2fec5ae",
+    "keepalive.py": "482058c9e1eb17fa",
+    "layout.py": "48b030ed144b50fd",
     "lib/bz2_fast_xtensawin.mpy": "ac55d9eda2126432",
-    "lib/ed25519_fast_xtensawin.mpy": "96e74dac45f91687",
     "lib/ed25519_iram.mpy": "96e74dac45f91687",
     "librarian.py": "1d92d849fe11b612",
     "lora_boards.py": "d60ef896cd1a0ff9",
     "main.py": "1aa56ed560be50d7",
+    "mods.py": "be01f29d116a710e",
     "node_common.py": "e1e748a3283da2f4",
     "peripherals/__init__.py": "d2bdac4de6de79de",
     "peripherals/adc_reader.py": "50a393bfa61641d4",
-    "plugins.py": "829c99f60571ba4d",
-    "profiles.py": "af13b5e91b83d004",
-    "propagation.py": "99b4bcebeeeff8a7",
+    "plugins.py": "4530dcbf0b187179",
+    "profiles.py": "b11d21c24fe0659d",
+    "propagation.py": "b346921a495ce1bd",
+    "qr.py": "7f8550209d5f6abd",
     "radio.py": "56e01b273ceaab68",
-    "rrc.py": "758dccb2900835db",
-    "rrc_mesh.py": "2eddd34cb4784156",
-    "rrc_ui.py": "7146777ddd5f6d6a",
-    "settings.py": "897b96b4560971f7",
+    "rooms.py": "7b0188b528a9084d",
+    "rrc.py": "4f1128b2a4080505",
+    "rrc_mesh.py": "ad0f7db1f9a6865a",
+    "rrc_ui.py": "bac6f49ea930a979",
+    "settings.py": "2fdadde51ffeae0c",
     "store.py": "625ba090410222cf",
     "stump_tls.py": "32a9394408ae392e",
-    "stumpid/plugin.json": "a419d598249430f1",
+    "stumpid/plugin.json": "6b19e9911bbf4b75",
     "theme.py": "f4012514d7f00016",
     "third_party/codec2/COPYING": "9ebb6f82b7380a62",
     "third_party/codec2/build_codec2_wasm.sh": "11aafe7aca8e7a71",
@@ -498,13 +533,16 @@ EXPECTED_FILE_HASHES = {
     "tools_payload/apps/README.es.md": "26ec9046d7c4447a",
     "tools_payload/apps/README.fr.md": "afdbb2570e4cb770",
     "tools_payload/apps/README.md": "2e0f5a7aa18abdaf",
+    "tools_payload/arborist/README.es.md": "1114b17f97616b8b",
+    "tools_payload/arborist/README.fr.md": "e1901e7cf60f48d3",
+    "tools_payload/arborist/README.md": "d70177038b7784bb",
     "tools_payload/flasher/README.md": "2c4d04f9fa3e4c39",
     "tools_payload/flasher/esptool-bundle.js": "ef7d5a237d3f273e",
     "tools_payload/flasher/esptool-js-LICENSE.txt": "1c25f29242785d63",
     "tools_payload/images/README.txt": "10dbf1ed3e3eee26",
-    "tools_payload/provisioner/README.es.md": "1970fff96442e0b3",
-    "tools_payload/provisioner/README.fr.md": "0438740492774c4f",
-    "tools_payload/provisioner/README.md": "d841002d4d341d34",
+    "tools_payload/provisioner/README.es.md": "b5d0cf6066df316a",
+    "tools_payload/provisioner/README.fr.md": "c00f9347826a1f6f",
+    "tools_payload/provisioner/README.md": "fe29467d59aac883",
     "urns/__init__.py": "4a83ee3f5cd42ca4",
     "urns/buffer.py": "b1da1d0723340421",
     "urns/bz2dec.py": "8149a39deee822c2",
@@ -512,7 +550,7 @@ EXPECTED_FILE_HASHES = {
     "urns/const.py": "4d9daaabfbbd93d7",
     "urns/crypto/__init__.py": "dec8540a87c232a4",
     "urns/crypto/aes.py": "274f35d97de9d852",
-    "urns/crypto/ed25519.py": "38fc5b3f532c9186",
+    "urns/crypto/ed25519.py": "406f3558d5ac83b6",
     "urns/crypto/hashes.py": "4c44d02dbdf161c9",
     "urns/crypto/hkdf.py": "a42c6930a4ffcdfa",
     "urns/crypto/hmac.py": "ae46b89b811c2511",
@@ -524,32 +562,34 @@ EXPECTED_FILE_HASHES = {
     "urns/crypto/pure25519/eddsa.py": "ab45a899d05312f4",
     "urns/crypto/sha512.py": "80ac504ccc9ac829",
     "urns/crypto/token.py": "f9f758331688eb78",
-    "urns/crypto/x25519.py": "62998f40d4e0976f",
-    "urns/destination.py": "29eadd36dbfe9e3e",
-    "urns/identity.py": "1a98f90e034bfb19",
-    "urns/interfaces/__init__.py": "f058f69c73c34294",
-    "urns/interfaces/chain.py": "8f79a4adf8292e1a",
+    "urns/crypto/x25519.py": "cec9bd4f3e9b585b",
+    "urns/destination.py": "48ccf8b1a94c2c70",
+    "urns/identity.py": "1a46c9ce7d15cfbc",
+    "urns/interfaces/__init__.py": "b3b812bd66eeac2d",
+    "urns/interfaces/auto.py": "2a0430083c701c00",
+    "urns/interfaces/chain.py": "70831e88f46b4483",
     "urns/interfaces/e32.py": "4cc3c2994c2d7972",
-    "urns/interfaces/lora.py": "34ce816fe69c0b43",
+    "urns/interfaces/lora.py": "d852b75743430fae",
     "urns/interfaces/rnode_ble.py": "3f3e6f3f82eda820",
     "urns/interfaces/rnode_serial.py": "1ca360599e955cce",
     "urns/interfaces/serial.py": "3c7dda5e4ffb5dec",
     "urns/interfaces/tcp.py": "a29d90caa017764a",
-    "urns/interfaces/udp.py": "cc5e30ddc0861737",
-    "urns/interfaces/wifi_serial.py": "4ce7c80aa6bf0846",
-    "urns/link.py": "ef808679cefb1ac0",
+    "urns/interfaces/udp.py": "12ac3860ba2aa7a2",
+    "urns/interfaces/wifi_serial.py": "8fd465423fc3e5ad",
+    "urns/link.py": "0f568caefc9c1efc",
     "urns/log.py": "4b5576693991c7a6",
-    "urns/lxmf.py": "e0b81de45fc4de60",
-    "urns/packet.py": "d8a3a0c4a3a9ebbf",
-    "urns/resource.py": "e54f10289b5a85e6",
-    "urns/reticulum.py": "88295a083390bdc5",
-    "urns/transport.py": "ca8f0f641c111b04",
+    "urns/lxmf.py": "587c214e32876e9e",
+    "urns/mem.py": "58dc4fbef9aec87c",
+    "urns/packet.py": "1712df82dae76dcf",
+    "urns/resource.py": "fa53b285d1fae400",
+    "urns/reticulum.py": "00aeba4810c20778",
+    "urns/transport.py": "37f07d81e735e379",
     "urns/umsgpack.py": "b1616a439fa0e915",
     "web/codec2.js": "2caf391c54505c61",
     "web/codec2.wasm": "342264605478d63f",
     "web/opus.js": "1cb7a20504785a6d",
     "web/opus.wasm": "4aecdb72f03d2486",
-    "webtext.py": "45ae20e596326b83",
+    "webtext.py": "a13090ba9555a99c",
 }
 
 # The exact set of files (relative paths, including subdirectories) that
@@ -589,6 +629,19 @@ def _belongs_on_board(relpath):
 
 STUMP_APP_FILES = [f for f in EXPECTED_FILE_HASHES.keys() if _belongs_on_board(f)]
 
+# Files an earlier Stump release put on a board or a computer Stump and
+# this one no longer has (1.0.0-beta.74). An update copies the new files
+# and removes these: before, they stayed forever (flasher_ui.py, retired
+# in beta.41, was still on a computer Stump updated through beta.73).
+# Only ever this list: a Stump's own files (settings, identity, data,
+# packs) are never touched. scripts/update_manifest.py adds a file here
+# when it leaves the manifest; a file dropped from a built-in plugin is
+# added by hand.
+RETIRED_FILES = (
+    "flasher_ui.py",
+    "lib/ed25519_fast_xtensawin.mpy",
+)
+
 # Derived from STUMP_APP_FILES itself (not hand-written) so this can't
 # drift out of sync -- the old flat-file build's equivalent string did
 # exactly that once. Many files across nested subdirectories makes a
@@ -616,6 +669,142 @@ CAM_FIRMWARE_LATEST_URL = (
 CAM_FIRMWARE_NAME_MARKERS = ("esp32_generic_s3", "spiram_oct")
 
 FIRMWARE_CACHE_DIR = Path.home() / ".provisioner" / "firmware"
+
+# A Stump board is one of two chips (1.0.0-beta.56). The original ESP32
+# (the Freenove ESP32-WROVER v3.0: WROVER-E module, 8 MB PSRAM of which
+# 4 MB is usable, 4 MB flash, microSD on the fixed SDMMC pins 14/15/2)
+# takes the generic SPIRAM build, written at 0x1000, not 0x0. Picked from
+# the chip esptool reads; the S3-CAM's image stays as it was.
+WROVER_FIRMWARE_LATEST_URL = (
+    "https://micropython.org/resources/firmware/"
+    "ESP32_GENERIC-SPIRAM-20260406-v1.28.0.bin"
+)
+WROVER_FIRMWARE_NAME_MARKERS = ("esp32_generic-spiram",)
+FIRMWARE_FOR_CHIP = {
+    "esp32s3": {"url": CAM_FIRMWARE_LATEST_URL, "markers": CAM_FIRMWARE_NAME_MARKERS, "offset": "0x0",
+                "label": "ESP32-S3-CAM (Octal-SPIRAM build)", "remember": "cam_firmware_bin"},
+    "esp32": {"url": WROVER_FIRMWARE_LATEST_URL, "markers": WROVER_FIRMWARE_NAME_MARKERS, "offset": "0x1000",
+              "label": "ESP32-WROVER (SPIRAM build)", "remember": "wrover_firmware_bin"},
+}
+
+
+# A Stump image (image/README.md, 1.0.0-beta.57): MicroPython with the
+# Stump frozen in, one per chip, built by the release workflow and
+# attached to the GitHub release as stump-<release>-wrover.bin and
+# stump-<release>-s3cam.bin. Flashed instead of the plain MicroPython
+# image and the file upload: the board boots the Stump from flash, with
+# far less in RAM (a WROVER's memory clean-ups took 2 s each with the
+# Stump loaded into RAM).
+STUMP_IMAGE_REPO = "ruderigo/SandBox_Stump_On"
+# The tag of image/partitions-stump.csv (image/stage.py computes it; a
+# test checks this matches): a board whose image has another layout is
+# erased for the new one, not updated in place.
+STUMP_IMAGE_PARTITIONS = "stump-9eba0468"
+STUMP_IMAGE_NAMES = {"esp32": "wrover", "esp32s3": "s3cam"}
+
+
+def stump_image_url(chip, release=None):
+    release = release or _folder_release() or EXPECTED_STUMP_VERSION
+    return "https://github.com/%s/releases/download/v%s/stump-%s-%s.bin" % (
+        STUMP_IMAGE_REPO, release, release, STUMP_IMAGE_NAMES[chip])
+
+
+def stump_image_markers(chip, release=None):
+    """The file name's parts that make it this release's image for this
+    chip: stump-<release>-<wrover|s3cam>.bin."""
+    release = release or _folder_release() or EXPECTED_STUMP_VERSION
+    return ("stump-%s-%s" % (release, STUMP_IMAGE_NAMES[chip]),)
+
+
+def find_stump_image(chip, release=None):
+    """This release's Stump image for the chip, if it's here already: next
+    to the Provisioner (a release zip, image/build.sh's output), in the
+    firmware cache, Downloads or the Desktop."""
+    markers = stump_image_markers(chip, release)
+    roots = [Path(__file__).resolve().parent, Path(__file__).resolve().parent / "build" / "images",
+             FIRMWARE_CACHE_DIR, Path.cwd(), Path.home() / "Downloads", Path.home() / "Desktop"]
+    found = _find_cam_firmware_candidates(roots, markers=markers)
+    return found[0] if found else None
+
+
+def chip_from_esptool(text):
+    """"esp32s3", "esp32" or None, from what esptool printed."""
+    t = (text or "").upper()
+    if "ESP32-S3" in t:
+        return "esp32s3"
+    if re.search(r"ESP32(-D0WD|-D2WD|-U4WDH|-PICO)|CHIP TYPE:\s*ESP32\b|CHIP IS ESP32\b|DETECTING CHIP TYPE\.\.\. ESP32\b", t):
+        return "esp32"
+    return None
+
+
+def detect_chip(port):
+    """The chip on that port, read by esptool (download mode), or None."""
+    ok, out = run(["esptool", "--port", port, "chip-id"], timeout=60)
+    return chip_from_esptool(out)
+
+
+def _remove_stale_frozen(port, frozen):
+    """Deletes from the board's filesystem the .py/.mpy of modules the
+    image has frozen in (one call, whatever the count)."""
+    names = sorted(set(f[:-3] for f in frozen))
+    # The packages' folders too, once empty (deepest first): an empty
+    # urns/ on the filesystem would shadow the frozen urns package, as
+    # the filesystem is searched before the frozen modules.
+    dirs = sorted(set(f.rsplit("/", 1)[0] for f in frozen if "/" in f), key=lambda d: -d.count("/"))
+    code = ("import os\n"
+            "n=0\n"
+            "for m in %r:\n"
+            "    for p in (m+'.py', m+'.mpy'):\n"
+            "        try:\n"
+            "            os.remove(p)\n"
+            "            n+=1\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "for d in %r:\n"
+            "    try:\n"
+            "        if not os.listdir(d):\n"
+            "            os.rmdir(d)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "print('REMOVED:%%d' %% n)\n") % (names, dirs)
+    ok, out = run(["mpremote", "connect", port, "exec", code], timeout=60)
+    m = re.search(r"REMOVED:(\d+)", out or "") if ok else None
+    n = int(m.group(1)) if m else 0
+    if n:
+        print("  Removed %d stale copies of frozen modules from the board." % n)
+    return n
+
+
+def board_image(port):
+    """What a board running a Stump image says of it (stump_image.py,
+    frozen in by image/stage.py): {"release", "partitions", "frozen"},
+    or None on a board without the image (files uploaded one by one)."""
+    ok, out = run(["mpremote", "connect", port, "exec",
+                   "try:\n"
+                   "    import stump_image as s, json\n"
+                   "    print('IMAGE:' + json.dumps({'release': s.RELEASE, 'partitions': s.PARTITIONS, 'frozen': s.FROZEN}))\n"
+                   "except ImportError:\n"
+                   "    print('IMAGE:none')\n"], timeout=20)
+    m = re.search(r"IMAGE:(\{.*\})", out or "") if ok else None
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return None
+
+
+def board_is_wrover(port):
+    """True when the board on that port runs MicroPython on the original
+    ESP32 (not the S3): its flash is 4 MB, so the voice engines go on
+    its SD card."""
+    ok, out = run(["mpremote", "connect", port, "exec",
+                   "import os\nprint('MACHINE:' + os.uname().machine)\n"], timeout=20)
+    m = re.search(r"MACHINE:(.*)", out or "") if ok else None
+    if not m:
+        return False
+    machine = m.group(1).upper().replace("-", "")
+    return "ESP32S3" not in machine and "ESP32" in machine
 
 
 def discover_plugins(fw_dir):
@@ -647,7 +836,7 @@ def discover_plugins(fw_dir):
     return found
 
 
-def configure_plugins(fw_dir, show_advanced=False, extra=()):
+def configure_plugins(fw_dir, show_advanced=False, extra=(), preset=None, quiet=False):
     """Runs the wizard prompts each discovered plugin declares.
 
     Returns {CONFIG_KEY: value} to be written into config.py.
@@ -661,14 +850,37 @@ def configure_plugins(fw_dir, show_advanced=False, extra=()):
     plugins = discover_plugins(fw_dir) + list(extra)
     if not plugins:
         return {}
+    preset = dict(preset or {})
+    if quiet:
+        # Every plugin's defaults, nothing asked (the setup's "keep the
+        # defaults"); the passwords come from their own question.
+        values = {}
+        for name, spec in plugins:
+            for pr in (spec.get("wizard") or {}).get("prompts") or []:
+                if pr.get("key"):
+                    values[pr["key"]] = pr.get("default", "")
+        values.update(preset)
+        return values
 
-    banner("PLUGINS FOUND")
+    def _left(spec):
+        return [pr for pr in (spec.get("wizard") or {}).get("prompts") or [] if pr.get("key") not in preset]
+    if not any(_left(spec) for name, spec in plugins):
+        values = {}
+        for name, spec in plugins:
+            for pr in (spec.get("wizard") or {}).get("prompts") or []:
+                if pr.get("key"):
+                    values[pr["key"]] = pr.get("default", "")
+        values.update(preset)
+        return values
+
+    print("\n  Plugins:")
     for name, spec in plugins:
         title = spec.get("title", name)
         summary = spec.get("summary", "")
         print(f"  {title}  (v{spec.get('version','?')})")
         if summary:
-            print(f"    {summary}")
+            for line in _wrap(summary, 68):
+                print(f"    {line}")
         # Surface the claims that matter for a constrained board, from
         # the plugin's own declaration -- worth seeing before install.
         flags = []
@@ -719,8 +931,9 @@ def configure_plugins(fw_dir, show_advanced=False, extra=()):
             values[key] = raw
             return
 
+    values.update(preset)
     for name, spec in plugins:
-        prompts = (spec.get("wizard") or {}).get("prompts") or []
+        prompts = [pr for pr in (spec.get("wizard") or {}).get("prompts") or [] if pr.get("key") not in preset]
         basic = [pr for pr in prompts if not pr.get("advanced")]
         advanced = [pr for pr in prompts if pr.get("advanced")]
         if not basic and not advanced:
@@ -729,7 +942,7 @@ def configure_plugins(fw_dir, show_advanced=False, extra=()):
         title = spec.get("title", name)
         print(f"  Settings for {title}:")
         note = (spec.get("wizard") or {}).get("note")
-        if note:
+        if note and basic:
             for line in _wrap(note, 68):
                 print(f"    {line}")
 
@@ -785,6 +998,16 @@ _LINT_PATTERNS = (
     ("urequests", "urequests blocks, and visitors' Wi-Fi has no internet anyway"),
     ("machine.reset(", "resets the node"),
 )
+
+
+def _awaited(code, i):
+    """The call at code[i] is asyncio's, which yields: asyncio.sleep_ms(),
+    uasyncio.sleep_ms(), or anything awaited (await sleep_ms() after
+    "from asyncio import sleep_ms")."""
+    before = code[:i]
+    if before.endswith("asyncio."):
+        return True
+    return before.rstrip().endswith("await")
 
 
 def _sha16(path):
@@ -901,7 +1124,14 @@ def lint_plugin(plugin_dir):
         for n, line in enumerate(lines, 1):
             code = line.split("#", 1)[0]
             for pat, why in _LINT_PATTERNS:
-                if pat in code:
+                # The call itself, not a longer name ending the same way
+                # (handle_input( isn't input(, my_time.sleep( is).
+                i = code.find(pat)
+                while i > 0 and (code[i - 1].isalnum() or code[i - 1] == "_" or _awaited(code, i)):
+                    i = code.find(pat, i + 1)
+                if i == 0 and _awaited(code, i):
+                    i = -1
+                if i >= 0:
                     out.append((f.relative_to(Path(plugin_dir).parent).as_posix(), n, why))
     return out
 
@@ -1079,13 +1309,16 @@ def describe_pack(pack, fw_api, files_listed=True):
     return refusal, warnings
 
 
-def choose_packs(fw_dir, packs=None):
+def choose_packs(fw_dir, packs=None, one_list=False):
     """Lists the packs found and asks which to install. Returns the
-    chosen ones (possibly none)."""
+    chosen ones (possibly none). one_list (the setup): one numbered list
+    and one answer, not a question per pack."""
     packs = discover_packs() if packs is None else packs
     if not packs:
         return []
     fw_api = firmware_plugin_api(fw_dir)
+    if one_list and ANSWERS["map"] is None and ANSWERS["record"] is None:
+        return _pick_packs(packs, fw_api)
     banner("PACKS")
     print("A pack adds plugins (extra chat commands and pages), and sometimes a")
     print("theme, a bot persona and files for the SD card. A pack is code with")
@@ -1103,6 +1336,58 @@ def choose_packs(fw_dir, packs=None):
             chosen.append(pack)
         print()
     return chosen
+
+
+def _first_sentence(text):
+    text = " ".join(str(text or "").split())
+    cut = text.find(". ")
+    return text if cut < 0 else text[:cut + 1]
+
+
+def _clip(text, room):
+    """text cut to room characters at a word, with an ellipsis."""
+    if len(text) <= room:
+        return text
+    return text[:room - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _pick_packs(packs, fw_api):
+    """The packs as one short list and one answer: the numbers to install
+    (1.0.0-beta.58: it was a paragraph and a question per pack). Their
+    full descriptions on "?"."""
+    usable = []
+    for pack in packs:
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            refusal, warnings = describe_pack(pack, fw_api, files_listed=False)
+        usable.append((pack, refusal, warnings, said.getvalue()))
+    HELP[0] = "Packs add plugins (chat commands, pages), and sometimes a theme or a bot persona. A " \
+              "pack is code with full access to the node: install only packs from people you trust.\n" + \
+              "\n".join(u[3].rstrip() for u in usable)
+    print("\n  Packs (? for what each one does):")
+    pad = max(len(u[0]["spec"]["name"]) for u in usable)
+    room = max(30, _width() - pad - 10)
+    for i, (pack, refusal, warnings, _) in enumerate(usable, 1):
+        spec = pack["spec"]
+        about = "can't install here (? for why)" if refusal else _clip(_first_sentence(spec.get("description", "")), room)
+        line = "%d  %-*s  %s" % (i, pad, spec["name"], about)
+        print("    " + (dim(line) if refusal else line))
+    while True:
+        raw = ask("  Packs to install (numbers, e.g. 1 3; Enter for none)", "")
+        nums = (raw or "").replace(",", " ").split()
+        try:
+            picked = sorted(set(int(n) for n in nums))
+        except ValueError:
+            print("    Numbers from the list, or Enter for none.")
+            continue
+        if any(not 1 <= n <= len(usable) or usable[n - 1][1] for n in picked):
+            print("    Numbers from the list (not a pack marked can't install).")
+            continue
+        chosen = [usable[n - 1][0] for n in picked]
+        notes = [usable[n - 1][0]["spec"]["name"] for n in picked if usable[n - 1][2]]
+        if notes and not ask_yes_no("  %s %s notes (? to read them). Install anyway?"
+                                    % (", ".join(notes), "has" if len(notes) == 1 else "have"), False):
+            continue
+        return chosen
 
 
 def _pack_plugin_specs(packs):
@@ -1269,7 +1554,7 @@ def _wrap(text, width):
     return out
 
 
-def preview_ssid(node_name, ap_ip=DEFAULT_AP_IP):
+def preview_ssid(ssid_name, ap_ip=DEFAULT_AP_IP, include_ip=True):
     """Mirrors captive_portal.setup_ap()'s SSID logic so the wizard can
     show what will actually be broadcast.
 
@@ -1281,10 +1566,16 @@ def preview_ssid(node_name, ap_ip=DEFAULT_AP_IP):
 
     Returns (ssid, was_clipped).
     """
-    ap_part = "-" + ap_ip
+    # Exactly as the firmware does it (beta.56: this showed
+    # "<node name>-192.168.4.1" while the board broadcast the default
+    # hosted-page name).
+    base = (ssid_name or "LaBuche-Stump.web.app").rstrip()
+    if not include_ip:
+        return base[:32].rstrip(), len(base) > 32
+    ap_part = " " + ap_ip
     keep = 32 - len(ap_part)
-    clipped = len(node_name) > keep
-    name = node_name[:keep].rstrip("-") if keep > 0 else ""
+    clipped = len(base) > keep
+    name = base[:keep].rstrip() if keep > 0 else ""
     return (name + ap_part)[:32], clipped
 
 
@@ -1630,10 +1921,41 @@ def banner(text):
     print("\n" + bold(head + g["H"] * max(0, _width() - len(head))))
 
 
-def subhead(text):
+# The setup questions' sections (1.0.0-beta.58): "Questions 2/6 · Wi-Fi"
+# in the heading, a one-line hint under it, the longer explanation on "?"
+# at any prompt of that section.
+STEP = {"n": 0, "of": 0}
+HELP = [""]
+
+
+def subhead(text, help_text=""):
     """A topic inside a section (the config questions)."""
     g = _glyphs()
-    print("\n" + cyan(g["h"] * 2 + " " + text + " " + g["h"] * 2))
+    HELP[0] = help_text
+    count = "Questions %d/%d %s " % (STEP["n"], STEP["of"], "·" if _fancy() else "-") if STEP["of"] else ""
+    print("\n" + cyan(g["h"] * 2 + " " + count + text + " " + g["h"] * 2))
+
+
+def dim(text):
+    return _ansi(text, "2")
+
+
+def hint(text):
+    """One short line (or two) under a question: what it's for. The rest
+    is behind "?"."""
+    for line in _wrap(text, min(_width(), 100) - 4):
+        print("  " + dim(line))
+
+
+def _show_help():
+    """Prints the current section's help ("?" at a prompt). False when
+    there's none, so "?" is taken as an answer."""
+    if not HELP[0]:
+        return False
+    for para in HELP[0].split("\n"):
+        for line in _wrap(para, min(_width(), 100) - 4) or [""]:
+            print("  " + dim(line))
+    return True
 
 
 # Color/bold terminal output for exactly the things a technician needs
@@ -1775,8 +2097,11 @@ def ask(prompt, default=None):
     if a is not _NO_FILE:
         return "" if a is None else str(a)
     suffix = f" [{default}]" if default is not None else ""
-    val = _in(f"{prompt}{suffix}: ").strip()
-    return val if val else default
+    while True:
+        val = _in(f"{prompt}{suffix}: ").strip()
+        if val == "?" and _show_help():
+            continue
+        return val if val else default
 
 
 _YES = ("y", "yes", "yeah", "yep", "ok", "okay", "sure", "true", "1")
@@ -1810,9 +2135,11 @@ def ask_yes_no(prompt, default=True):
             return False
         print(red("\"%s\": %r isn't a yes or a no in the answers file." % (_qkey(prompt), a)))
         sys.exit(3)
-    hint = "Y/n" if default else "y/N"
+    yn = "Y/n" if default else "y/N"
     while True:
-        raw = _in(f"{prompt} [{hint}]: ").strip().lower()
+        raw = _in(f"{prompt} [{yn}]: ").strip().lower()
+        if raw == "?" and _show_help():
+            continue
         if not raw:
             return default
         if raw in _YES:
@@ -1847,7 +2174,10 @@ def ask_choice(prompt, options):
     for i, opt in enumerate(options, 1):
         print(f"  {i}) {opt}")
     while True:
-        raw = _in(f"Choose 1-{len(options)}: ").strip()
+        # Enter takes the first option: the recommended one comes first.
+        raw = _in(f"Choose 1-{len(options)} [1]: ").strip() or "1"
+        if raw == "?" and _show_help():
+            continue
         if raw.isdigit() and 1 <= int(raw) <= len(options):
             return options[int(raw) - 1]
         print("  invalid choice, try again")
@@ -2293,7 +2623,7 @@ def _dedupe_paths(paths):
     return unique
 
 
-def _find_cam_firmware_candidates(roots, max_depth=2, cap=500):
+def _find_cam_firmware_candidates(roots, max_depth=2, cap=500, markers=None):
     """
     Looks for the *correct* MicroPython build for this board specifically
     -- filenames vary by version/date (e.g.
@@ -2318,7 +2648,7 @@ def _find_cam_firmware_candidates(roots, max_depth=2, cap=500):
                 depth = len(Path(dirpath).parts) - root_depth
                 for fn in filenames:
                     lower = fn.lower()
-                    if lower.endswith(".bin") and all(m in lower for m in CAM_FIRMWARE_NAME_MARKERS):
+                    if lower.endswith(".bin") and all(m in lower for m in (markers or CAM_FIRMWARE_NAME_MARKERS)):
                         matches.append(Path(dirpath) / fn)
                 if depth >= max_depth:
                     dirnames[:] = []
@@ -2446,7 +2776,7 @@ def resolve_path(default_path, description, remember_key=None, is_dir=True,
             # an earlier beta stayed valid-looking forever (main.py was
             # still there), so it silently beat the folder actually being
             # asked for, and old files went onto a freshly flashed board.
-            print(f"\n  Ignoring remembered location -- it no longer qualifies:")
+            print("\n  Ignoring remembered location -- it no longer qualifies:")
             print(f"    {remembered}")
             print(f"    ({_describe_folder(remembered)})")
             _forget_path(remember_key)
@@ -2517,7 +2847,17 @@ def resolve_path(default_path, description, remember_key=None, is_dir=True,
         if download_fn:
             extra.append("'d' to download automatically")
         suffix = (", or " + ", or ".join(extra)) if extra else ""
-        raw = ask(f"  Enter the correct path{suffix} (blank to skip)")
+        if len(hints) == 1:
+            # One match: Enter takes it ("blank to skip" here was a trap:
+            # the file was right there and Enter skipped it).
+            more = ", or 'd' to download automatically" if download_fn else ""
+            raw = ask(f"  Enter to use 1, or type another path{more}, or 's' to skip")
+            if not raw:
+                raw = "1"
+            elif raw.strip().lower() in ("s", "skip"):
+                return None
+        else:
+            raw = ask(f"  Enter the correct path{suffix} (blank to skip)")
         if not raw:
             return None
         if download_fn and raw.strip().lower() in ("d", "download"):
@@ -2644,7 +2984,7 @@ def choose_board(role=None):
     # to decide by itself.
     heltec_label = "Heltec V3 (Control Plane — RNS/LoRa mesh, bridged to a CAM)"
     heltec_transport_label = "Heltec V3 (Standalone Transport — microReticulum firmware, no CAM)"
-    cam_label = "ESP32-S3-CAM (Data Plane — local vault + web)"
+    cam_label = "Stump board: ESP32-S3-CAM or ESP32-WROVER (Data Plane — local vault + web)"
     guess = chosen["guess"]
     if guess and guess != "unknown board":
         print(f"\n  USB identification suggests: {guess}")
@@ -2653,8 +2993,24 @@ def choose_board(role=None):
         print(f"\n  Couldn't identify this board from USB alone ({chosen['description']}).")
 
     if role:
+        # Behind a USB-serial bridge there's a Heltec V3 (an ESP32-S3) or a
+        # WROVER Stump board (an original ESP32): the USB ids can't tell,
+        # the chip can. esptool reads it (read-only) before anything is
+        # written (beta.56: a WROVER was taken for a Heltec).
+        chip = None
+        if role == "cam" and guess and "bridge" in guess.lower():
+            print("  Asking the chip which board this is (a few seconds)...")
+            chip = detect_chip(chosen_device)
+        if chip in ("esp32", "esp32s3"):
+            if chip == "esp32":
+                print(green("  The chip says: an original ESP32 — a WROVER Stump board. One USB port is normal for it."))
+                return chosen_device
+            print(yellow("  The chip says: an ESP32-S3 behind a USB bridge — that's a Heltec V3, not a Stump board."
+                         " Flashing the wrong board is destructive."))
+            return chosen_device if ask_yes_no("  Use this port anyway?", False) else None
         named = {"heltec": "Heltec", "heltec_transport": "Heltec", "cam": "CAM"}[role]
-        if guess and guess != "unknown board" and named.lower() not in guess.lower():
+        if guess and guess != "unknown board" and named.lower() not in guess.lower() \
+                and not (role == "cam" and "WROVER" in guess):
             print(yellow("  That doesn't look like a %s. Flashing the wrong board is destructive." % named))
             if not ask_yes_no("  Use this port anyway?", False):
                 return None
@@ -2855,38 +3211,116 @@ def _bootloader_recovery(port):
     return ask_choice("Which port is the board on now?", [p["device"] for p in ports])
 
 
-def flash_cam_micropython(port, firmware_path=None):
-    banner(f"FLASHING MICROPYTHON — {port}")
-
+def pick_board_firmware(port, firmware_path=None):
+    """(chip, the MicroPython image for it) -- or (chip, None). Asked in
+    section 3 with the other questions, so the unattended part has
+    nothing left to ask (beta.56: it stopped there and waited)."""
+    # Which chip: the S3-CAM or a WROVER board (they take different images).
+    chip = detect_chip(port)
+    if chip is None:
+        pick = ask_choice("Couldn't read the chip on %s. Which board is it?" % port,
+                          ["Freenove ESP32-S3-CAM", "Freenove ESP32-WROVER (or another original ESP32 with PSRAM)"])
+        chip = "esp32" if pick and "WROVER" in pick else "esp32s3"
+    fwv = FIRMWARE_FOR_CHIP[chip]
+    print("  Board: %s" % ("ESP32-S3 (a CAM)" if chip == "esp32s3" else "original ESP32 (a WROVER board)"))
+    # The Stump image for this release first: here already, or from the
+    # GitHub release. Plain MicroPython (then the files uploaded one by
+    # one) only when there's none -- a release without images, or no
+    # network and no copy.
+    image = find_stump_image(chip)
+    if image is None:
+        got = _download_cam_firmware(stump_image_url(chip))
+        image = got if got and got.stat().st_size > 1024 * 1024 else None
+    if image is not None:
+        print("  The Stump image for this board: %s (the Stump frozen in; flashed in one go)" % image.name)
+        return chip, image
+    print(yellow("  No Stump image for %s (%s): plain MicroPython, then the files uploaded one by one."
+                 % (STUMP_IMAGE_NAMES[chip], stump_image_url(chip))))
     resolved = resolve_path(
         firmware_path,
-        "MicroPython .bin firmware for ESP32-S3-CAM (Octal-SPIRAM build)",
-        remember_key="cam_firmware_bin",
+        "MicroPython .bin firmware for " + fwv["label"],
+        remember_key=fwv["remember"],
         is_dir=False,
         search_roots=[Path.cwd(), Path.home() / "Downloads", Path.home() / "Desktop"],
-        hint_finder=_find_cam_firmware_candidates,
-        download_fn=_download_cam_firmware,
-        download_label="fetches the Octal-SPIRAM build from micropython.org",
+        hint_finder=lambda roots: _find_cam_firmware_candidates(roots, markers=fwv["markers"]),
+        download_fn=lambda: _download_cam_firmware(fwv["url"]),
+        download_label="fetches the %s from micropython.org" % fwv["label"],
     )
     if resolved is None:
-        print("FAILED — no valid firmware file given. This board needs the")
-        print("Octal-SPIRAM build specifically (Freenove's ESP32-S3-CAM uses Octal")
-        print("SPI PSRAM) -- the plain/standard build will boot but likely crash.")
-        print(f"Direct download: {CAM_FIRMWARE_LATEST_URL}")
-        print("(or browse micropython.org/download/ESP32_GENERIC_S3/ and pick the")
-        print(" file under \"Firmware (Support for Octal-SPIRAM)\", not the plain one)")
-        return (False, None)
+        print("FAILED — no valid firmware file given.")
+        if chip == "esp32":
+            print("A WROVER board needs MicroPython's ESP32 SPIRAM build (it sees the PSRAM).")
+            print(f"Direct download: {WROVER_FIRMWARE_LATEST_URL}")
+            print("(or micropython.org/download/ESP32_GENERIC/, the \"Support for SPIRAM / WROVER\" file)")
+        else:
+            print("This board needs the Octal-SPIRAM build specifically (Freenove's")
+            print("ESP32-S3-CAM uses Octal SPI PSRAM) -- the plain build will boot but likely crash.")
+            print(f"Direct download: {CAM_FIRMWARE_LATEST_URL}")
+            print("(or browse micropython.org/download/ESP32_GENERIC_S3/ and pick the")
+            print(" file under \"Firmware (Support for Octal-SPIRAM)\", not the plain one)")
+        return chip, None
 
     fname_lower = resolved.name.lower()
-    if not all(m in fname_lower for m in CAM_FIRMWARE_NAME_MARKERS):
+    if chip == "esp32" and not all(m in fname_lower for m in WROVER_FIRMWARE_NAME_MARKERS):
+        print(f"  Note: '{resolved.name}' doesn't look like the ESP32 SPIRAM build. A WROVER")
+        print(f"  board needs it to see its PSRAM: {WROVER_FIRMWARE_LATEST_URL}")
+    elif chip == "esp32s3" and not all(m in fname_lower for m in CAM_FIRMWARE_NAME_MARKERS):
         print(f"  Note: '{resolved.name}' doesn't look like the Octal-SPIRAM build")
         print("  (no 'spiram_oct' in the filename). This board needs that variant --")
         print("  the plain build tends to boot into a broken/crashing REPL instead")
         print("  of failing cleanly. Continuing anyway since you pointed at it")
-        print(f"  directly, but if the board misbehaves after flashing, get:")
+        print("  directly, but if the board misbehaves after flashing, get:")
         print(f"  {CAM_FIRMWARE_LATEST_URL}")
+    return chip, resolved
 
-    firmware_path = str(resolved)
+
+def ask_flash(port):
+    """Section 3's firmware question: (flash, keep, chip, image).
+    A board that runs a Stump image with this release's partition table
+    can take the new image in place, its settings and identity kept
+    (no erase: the filesystem partition isn't touched). Otherwise the
+    image erases the board (new, or starting over), or nothing is
+    flashed (files and settings only)."""
+    info = board_image(port)
+    same = bool(info) and info.get("partitions") == STUMP_IMAGE_PARTITIONS
+    if info:
+        print("  The board runs a Stump image: %s%s." % (
+            info.get("release"), "" if same else " (an older partition layout: updating it means an erase)"))
+    update = "Update it to this release's image, keeping its settings and identity"
+    erase = "Put the Stump image on it, erased first (a new board, or starting over)"
+    none = "Nothing: only the files and settings"
+    pick = ask_choice("The board's firmware:", ([update] if same else []) + [erase, none])
+    if pick == none:
+        return False, False, None, None
+    chip, image = pick_board_firmware(port)
+    if image is None:
+        print(yellow("  No image: the board won't be flashed, and nothing is installed on it"
+                     " (sections 4-7 are skipped). Run this again with the image."))
+    return True, pick == update, chip, image
+
+
+def flash_cam_micropython(port, firmware_path=None, chip=None, erase=True):
+    banner(f"FLASHING MICROPYTHON — {port}")
+    if chip is None or firmware_path is None:
+        chip, firmware_path = pick_board_firmware(port, firmware_path)
+        if firmware_path is None:
+            return (False, None)
+    fwv = FIRMWARE_FOR_CHIP[chip]
+    print("  Image: %s at %s" % (Path(firmware_path).name, fwv["offset"]))
+    firmware_path = str(firmware_path)
+
+    if not erase:
+        # In place: the image's bootloader, partition table and
+        # application are written; the filesystem partition after them
+        # (settings, identity, packs) stays.
+        print("Writing the image in place (the board's settings and identity stay)...")
+        ok, out = run(["esptool", "--port", port, "--baud", "460800", "write-flash", "-z", fwv["offset"], firmware_path],
+                      timeout=180)
+        print(out.strip())
+        if not ok and _port_busy(out):
+            explain_port_busy(port)
+        print("OK — the image is on the board." if ok else "FAILED — see output above.")
+        return (ok, port if ok else None)
 
     print("Erasing flash...")
     # esptool v5 renamed every underscore-style command/option to hyphens
@@ -2913,6 +3347,10 @@ def flash_cam_micropython(port, firmware_path=None):
                 print(f"\nRetrying erase on {port} ...")
                 ok, out = run(["esptool", "--port", port, "erase-flash"], timeout=120)
                 print(out.strip())
+        if not ok and _port_busy(out):
+            print("FAILED at erase step.")
+            explain_port_busy(port)
+            return (False, None)
         if not ok:
             print("FAILED at erase step.")
             print("If it still won't connect: try a different USB cable (data, not")
@@ -2922,16 +3360,62 @@ def flash_cam_micropython(port, firmware_path=None):
 
     print("Writing MicroPython image...")
     ok, out = run(
-        ["esptool", "--port", port, "--baud", "460800", "write-flash", "-z", "0x0", firmware_path],
+        ["esptool", "--port", port, "--baud", "460800", "write-flash", "-z", fwv["offset"], firmware_path],
         timeout=180,
     )
     print(out.strip())
     print("OK — MicroPython flashed." if ok else "FAILED — see output above.")
+    if not ok and _port_busy(out):
+        explain_port_busy(port)
     # Return the port that actually worked, not just a bool. Bootloader
     # recovery can change it, and everything after this (upload, config
     # push, diagnostics) has to target the port the board really is on.
     return (ok, port if ok else None)
 
+
+
+def port_holder(port):
+    """Who has the board's port open ("screen (pid 812)"), or None. macOS
+    and Linux (lsof); None where it can't be told."""
+    try:
+        r = subprocess.run(["lsof", "-F", "pc", port], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    pid = cmd = None
+    for line in r.stdout.splitlines():
+        if line.startswith("p"):
+            pid = line[1:]
+        elif line.startswith("c"):
+            cmd = line[1:]
+    return "%s (pid %s)" % (cmd, pid) if pid and cmd else None
+
+
+def _port_busy(out):
+    return any(k in (out or "") for k in ("Resource busy", "Errno 16", "port is busy",
+                                          "in use by another program", "failed to access"))
+
+
+def _free_the_port(port):
+    """Before anything touches the board: if another program holds the
+    port, say which and wait for it to go (the unattended part would
+    otherwise fail on every step)."""
+    for _ in range(3):
+        who = port_holder(port)
+        if not who:
+            return True
+        explain_port_busy(port)
+        ask("  Press Enter once it's closed")
+    return not port_holder(port)
+
+
+def explain_port_busy(port):
+    """The port is open in another program: say which, and how to let go
+    (beta.56: a `screen` left running read as a cable fault)."""
+    who = port_holder(port)
+    print(yellow("  Another program has %s open%s, so nothing else can use it." % (port, ": " + who if who else "")))
+    print("  Close it first -- a `screen` (Ctrl-A then K; or `pkill -f \"screen %s\"`)," % port)
+    print("  an `mpremote` or serial monitor in another window, the Arduino IDE.")
+    print("  Not a cable fault: the board is there.")
 
 
 HASH_CHECK_EXEMPT = {"config.py"}
@@ -3018,6 +3502,45 @@ MPY_SOURCE_ONLY = ("boot.py", "main.py", "config.py")     # run or read as sourc
 _MPY = {}
 
 
+MPY_CROSS_PIN = "mpy-cross==1.28.0.post2"      # matches the boards' MicroPython 1.28 (.mpy 6.3)
+MPY_TOOLS_VENV = Path.home() / ".provisioner" / "tools" / "mpy-cross"
+
+
+def _venv_python(venv):
+    return venv / ("Scripts/python.exe" if sys.platform.startswith("win") else "bin/python")
+
+
+def ensure_mpy_cross():
+    """An mpy-cross the Provisioner can use, installed by itself when
+    missing (1.0.0-beta.56): once, into its own small environment under
+    ~/.provisioner/tools, so the system's Python (Homebrew's refuses
+    `pip install` outright) is left alone. Needs the internet that once;
+    without it the modules go as source, as before. Returns the command
+    or None."""
+    cmd, _ = _mpy_cross_cmd()
+    if cmd:
+        return cmd
+    print("  mpy-cross isn't here: installing it for the Provisioner (once, about 1 MB) ...")
+    py = _venv_python(MPY_TOOLS_VENV)
+    try:
+        if not py.exists():
+            MPY_TOOLS_VENV.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([sys.executable, "-m", "venv", str(MPY_TOOLS_VENV)],
+                           check=True, capture_output=True, timeout=180)
+        r = subprocess.run([str(py), "-m", "pip", "install", "--quiet", "--disable-pip-version-check", MPY_CROSS_PIN],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip()[-300:])
+    except Exception as e:
+        print(yellow("  Couldn't install it (%s). Modules go as source; to add it yourself: pip3 install %s"
+                     % (str(e)[:160] or "no internet?", MPY_CROSS_PIN)))
+        return None
+    _MPY.pop("cmd", None)
+    cmd, ver = _mpy_cross_cmd()
+    print("  mpy-cross ready (.mpy %s)." % ver if cmd else "  mpy-cross installed but doesn't run: modules go as source.")
+    return cmd
+
+
 def _mpy_cross_cmd():
     """(command, mpy version "6.3") for an mpy-cross here, or (None, None)."""
     if "cmd" not in _MPY:
@@ -3030,6 +3553,8 @@ def _mpy_cross_cmd():
             pass
         if shutil.which("mpy-cross"):
             cands.append([shutil.which("mpy-cross")])
+        if _venv_python(MPY_TOOLS_VENV).exists():
+            cands.append([str(_venv_python(MPY_TOOLS_VENV)), "-m", "mpy_cross"])     # the one the Provisioner installed
         for c in cands:
             try:
                 out = subprocess.run(c + ["--version"], capture_output=True, text=True, timeout=30).stdout
@@ -3056,6 +3581,10 @@ def compile_for_board(port, root, rels):
     module compiled to .mpy when the board and an mpy-cross here agree on
     the version, as it is otherwise. Says once which it is."""
     cmd, ver = _mpy_cross_cmd()
+    if not cmd and "tried" not in _MPY:
+        _MPY["tried"] = True
+        if ensure_mpy_cross():
+            cmd, ver = _mpy_cross_cmd()
     board = _board_mpy_version(port) if cmd else None
     use = bool(cmd) and board == ver
     if "said" not in _MPY:
@@ -3197,6 +3726,29 @@ def upload_stump_app(port, app_dir=None):
     if missing:
         print(f"  Note: {len(missing)} expected file(s) not found here, skipping: {', '.join(missing)}")
 
+    # A WROVER board has 2 MB for files, the Stump ~2.2 MB: its voice
+    # engines (the two .wasm, 540 KB) go on its SD card instead, where
+    # the Stump serves them from (1.0.0-beta.56); and compiled modules
+    # (.mpy) leave room for settings, identity and packs.
+    # A board running a Stump image (image/README.md) has these modules
+    # frozen in: not uploaded, and any copy left on its filesystem from
+    # before the image is removed -- the filesystem is searched before
+    # the frozen modules, so a stale copy there would run instead.
+    image = board_image(port)
+    if image:
+        frozen = set(image.get("frozen") or [])
+        present = [f for f in present if f not in frozen]
+        print("  A Stump image (%s): %d modules are frozen in, not uploaded." % (image.get("release"), len(frozen)))
+        _remove_stale_frozen(port, frozen)
+    _remove_retired_on_board(port, resolved)
+    to_sd = []
+    if board_is_wrover(port):
+        to_sd = [f for f in present if f.startswith("web/") and f.endswith(".wasm")]
+        present = [f for f in present if f not in to_sd]
+        print("  A WROVER board (4 MB flash): the voice engines go on its SD card.")
+        if not ensure_mpy_cross():
+            print(yellow("  Its flash is tight without compiled modules: it may not all fit."))
+
     # Content-hash check: catches ANY stale file by comparing against
     # known-good hashes, not the local folder's own say-so, and does it
     # before wasting a flash+upload cycle.
@@ -3245,6 +3797,11 @@ def upload_stump_app(port, app_dir=None):
         if not ok:
             print(f"    FAILED: {out.strip()}")
             all_ok = False
+            if _port_busy(out):
+                # Every file after this one would fail the same way
+                # (beta.56: 100 lines of it, then the settings and packs).
+                explain_port_busy(port)
+                return False
         else:
             print("    ok")
 
@@ -3254,7 +3811,7 @@ def upload_stump_app(port, app_dir=None):
     print("\n  Verifying upload...")
     device_sizes = _get_device_file_sizes(port)
     if device_sizes is None:
-        print(f"  Could not verify (couldn't list device files) -- check manually with:")
+        print("  Could not verify (couldn't list device files) -- check manually with:")
         print(f"    mpremote connect {port} fs ls")
     else:
         problems = _diff_against_device(pairs, device_sizes)
@@ -3282,6 +3839,15 @@ def upload_stump_app(port, app_dir=None):
             install_tools_on_node(port)
     if all_ok:
         remove_shadowed(port, pairs)
+    for f in to_sd:
+        print(f"  {f} onto the SD card (may take 1-2 minutes) ...")
+        run(["mpremote", "connect", port, "exec",
+             "import fserv, os\nfserv.mount_sd()\ntry:\n os.mkdir('/sd/web')\nexcept OSError:\n pass\n"], timeout=30)
+        ok, out = _sd_push(port, resolved / f, ":/sd/" + f)
+        print("    " + ("ok" if ok else "FAILED: " + out.strip()[-200:]))
+        if not ok:
+            print("    (voice notes won't play until it's there: insert an SD card and run the upload again)")
+            all_ok = False
 
     return all_ok
 
@@ -3450,7 +4016,7 @@ def _tool_readmes(here):
     section this Provisioner knows: the built-in ones and each pack's."""
     out = []
     payload = here / "final_firmware" / "tools_payload"
-    for src, sec in (("provisioner", "provisioner"), ("apps", "firefly")):
+    for src, sec in (("provisioner", "provisioner"), ("apps", "firefly"), ("arborist", "arborist")):
         out += [(rd, sec) for rd in sorted((payload / src).glob("README*.md"))]
     for pack in discover_packs():
         tools = pack["dir"] / "tools"
@@ -3666,6 +4232,15 @@ def _install_tools_on_node(port):
                     by_card.append("tools/firefly/" + app.name)
                     continue
                 push(app, ":/sd/tools/firefly/" + app.name, app.name)
+        # Arborist (~11 MB with the Stump images): hours over USB, so by card reader, with
+        # its README, into tools/arborist/ (since 1.0.0-beta.49).
+        page = arborist_page(here)
+        if page:
+            print("    %s (%d MB): too big to copy over USB -- put it on the SD card"
+                  % (page.name, max(1, round(page.stat().st_size / 1000000))))
+            print("      with a card reader, in tools/arborist/ on the card, with the README*.md")
+            print("      files from final_firmware/tools_payload/arborist/.")
+            by_card.append("tools/arborist/" + page.name)
     else:
         print("  (no tools_payload folder found next to the firmware --")
         print("   the FireFly apps and tool READMEs won't be installed on this node)")
@@ -3764,10 +4339,17 @@ def config_wizard(board_type):
         "pc": "unnamed-stump",
         "heltec_transport": "unnamed-repeater",
     }
-    subhead("Name")
+    if board_type in ("cam", "pc"):
+        STEP["n"], STEP["of"] = 1, (6 if board_type == "cam" else 5)
+    subhead("Name", "The name other Stumps and mesh apps show for this one. On a Stump board it's "
+                    "also the default name of its own Wi-Fi hotspot.")
     node_name = ask("Node name (shown to peers)", default_names.get(board_type, "unnamed-firefly"))
 
     profile = {"node_name": node_name, "board_type": board_type}
+
+    def sec_name():
+        subhead("Name", HELP[0])
+        profile["node_name"] = ask("Node name (shown to peers)", profile["node_name"]) or profile["node_name"]
 
     if board_type == "heltec_transport":
         # Radio parameters MUST match the rest of the deployed mesh --
@@ -3841,16 +4423,19 @@ def config_wizard(board_type):
             )
             standalone_pair = pairing.startswith("A CAM's")
             if standalone_pair:
-                print("\nThe CAM's own hotspot is open (no password) by design -- nothing")
-                print("to enter for that. Its own address is always 192.168.4.1, so this")
-                print("Heltec needs a DIFFERENT address in that same 192.168.4.x range.")
-                ssid = ask_wifi("  The CAM's hotspot name (its Node name, or custom SSID)", "")
+                print("\nThe Stump's own hotspot is open (no password) by design -- nothing")
+                print("to enter for that. Its address is 192.168.4.1 (a Stump in a chain:")
+                print("192.168.<its number>.1, at the end of its hotspot's name), and this")
+                print("Heltec takes a fixed one in that range, past what phones are given.")
+                ssid = ask_wifi("  The Stump's hotspot name (as its Provisioner run printed it)", "")
                 psk = ""
-                default_ip = "192.168.4.2"
+                n = _uplink_number(ssid) or 4
+                default_ip = "192.168.%d.%d" % (n, HELTEC_ON_HOTSPOT)
             else:
                 ssid = ask_wifi("  WiFi network for the Heltec to join", "")
                 psk = "" if wifi_is_open(ssid) else ask("  WiFi password", "")
-                default_ip = "192.168.0.222"
+                print("  Each Heltec on the router needs its own address; looking for a free one...")
+                default_ip = _router_heltec_ip()
             ip = ask("  Static IP for the Heltec (must match the CAM's\n"
                       "    'Heltec Bridge' target_host)", default_ip)
             netmask = ask("  Netmask", "255.255.255.0")
@@ -3874,12 +4459,16 @@ def config_wizard(board_type):
         profile["ssid_include_ip"] = False
         subhead("Storage")
         profile["pc_storage_mb"] = _pc_ask_storage(_PC_FOLDER[0], _pc_storage_in_folder(_PC_FOLDER[0]))
-    if board_type == "cam":
-        subhead("Wi-Fi")
-        print("This build's config.py has the CAM join an EXISTING WiFi network")
-        print("(for internet/LXMF reachability) -- it's not creating its own hotspot")
-        print("with this name. The local walk-up AP is a separate, fixed 'Stump'")
-        print("hotspot that comes up automatically, not something configured here.")
+    # The questions as sections: each one can be asked again from the
+    # review card at the end (1.0.0-beta.58), so a slip in one answer
+    # never means answering everything again.
+    def sec_wifi():
+        node_name = profile["node_name"]
+        subhead("Wi-Fi", "A Stump board does two things on Wi-Fi at once: it joins one network "
+                         "(the router: internet, a home address, the chain over the router) and runs its own "
+                         "small hotspot for visitors, with the captive portal.\n"
+                         "Leave the network blank for a board with no router: it still runs its hotspot.")
+        hint("The router it joins, then the name of its own hotspot for visitors.")
         wifi_ssid = ask_wifi("WiFi network to join", "")
         wifi_pass = "" if wifi_is_open(wifi_ssid) else ask("WiFi password", "")
         profile["wifi_ssid"] = wifi_ssid
@@ -3905,11 +4494,11 @@ def config_wizard(board_type):
         # changes there, this needs a matching update; noted so it
         # isn't a silent trap.
         cp_default_ssid = "LaBuche-Stump.web.app"
-        print("\nThe walk-up hotspot can broadcast as the public page")
-        print("(\"%s\"), so anyone can look up what this" % cp_default_ssid)
-        print("network is before ever joining -- or a custom name instead.")
+        HELP[0] += ("\nThe hotspot can broadcast the public page's name (\"%s\"): anyone can look it "
+                    "up before joining. Every Stump left on that name broadcasts the same one, so with "
+                    "several Stumps, or a Heltec on this one's hotspot, give it its own." % cp_default_ssid)
         use_default_ssid = ask_yes_no(
-            "Use the default hosted-page name?", True)
+            "Use the default hosted-page name? (n: name this Stump's hotspot yourself)", True)
         if use_default_ssid:
             profile["ssid_name"] = None
             # Forced off, not asked: the domain-plus-IP combination
@@ -3921,13 +4510,20 @@ def config_wizard(board_type):
             profile["ssid_include_ip"] = ask_yes_no(
                 "Include the AP's IP address in the hotspot name?", True)
             profile["ssid_name"] = ask("Custom hotspot name", node_name)
+        preview, clipped = preview_ssid(profile.get("ssid_name"), _ap_ip(profile),
+                                        profile.get("ssid_include_ip", False))
+        print("  " + dim("Its hotspot will show as: ") + bold(preview)
+              + (dim("  (shortened to fit 32 characters)") if clipped else ""))
 
-    if board_type in ("cam", "pc"):
+
+    def sec_chain():
         # ---- Chain of Stumps over Wi-Fi (docs/CHAIN.md) ----
-        subhead("Chain")
-        print("Stumps can be chained over Wi-Fi -- e.g. one per apartment, each")
-        print("joining the Wi-Fi of the one before it -- so files move between them")
-        print("over Wi-Fi and never over LoRa.")
+        subhead("Chain", "A chain links Stumps over Wi-Fi so chat, people and files move between them "
+                         "fast, without LoRa. The first Stump is on the router; the others link to it over "
+                         "the router (they keep a home address) or by joining the hotspot of the Stump "
+                         "before them (out of the router's reach; no home address). Every Stump in a "
+                         "chain has the same secret and its own number: its hotspot is 192.168.<number>.1.")
+        hint("Linked to other Stumps over Wi-Fi? (? for how a chain works)")
         chain_cfg = None
         if ask_yes_no("Is this Stump part of a chain?", False):
             first = ask_choice("Its place in the chain", [
@@ -3982,9 +4578,7 @@ def config_wizard(board_type):
                                      " (%s.1 on this network)." % chain_cfg["parent_ip"].rsplit(".", 1)[0]))
                     chain_cfg["secret"] = ask("  Chain secret (the same as on the first Stump)", "") or ""
             elif first:
-                print("  The whole chain shares one Wi-Fi channel, set here. Pick the quietest:")
-                print("  bench/wifi_bench.py lists the channels in use around a CAM (1, 6 and 11")
-                print("  don't overlap).")
+                hint("The chain's Wi-Fi channel: 1, 6 or 11 (they don't overlap); the quietest around.")
                 while True:
                     try:
                         chain_cfg["channel"] = int(ask("  Wi-Fi channel (1-13)", "11"))
@@ -3996,32 +4590,78 @@ def config_wizard(board_type):
                 chain_cfg["subnet"] = 4
                 import secrets as _secrets
                 suggested = _secrets.token_hex(8)
-                print("  A chain secret keeps visitors on any Stump's Wi-Fi out of the chain.")
-                print("  Every Stump in the chain needs the same one: note it down.")
+                hint("The chain secret keeps visitors out of the chain; every Stump needs the same one.")
                 chain_cfg["secret"] = ask("  Chain secret", suggested) or ""
             else:
-                chain_cfg["uplink_ssid"] = ask_wifi("  Wi-Fi name of the Stump this one joins", "LaBuche-Stump.web.app")
-                chain_cfg["uplink_pass"] = "" if wifi_is_open(chain_cfg["uplink_ssid"]) else \
-                    (ask("  Its Wi-Fi password (blank if open)", "") or "")
-                print("  Each Stump's own Wi-Fi uses its own address range, 192.168.<n>.1:")
-                print("  the first Stump is 4; give every other one a different number.")
+                home = profile.get("wifi_ssid") or ""
+                lan = ask_choice("  How does it reach the chain?", [
+                    "Over the router%s (recommended): like your other Stumps, it keeps its "
+                    "home address" % (" (%s)" % home if home else ""),
+                    "By joining the hotspot of the Stump before it (no home address)",
+                ]).startswith("Over the router")
+                if lan and not home:
+                    # Over the router needs the router's Wi-Fi: asked here,
+                    # never silently turned into the hotspot way (beta.56).
+                    home = ask_wifi("  The router's Wi-Fi it joins", "")
+                    profile["wifi_ssid"] = home
+                    profile["wifi_pass"] = "" if wifi_is_open(home) else ask("  Its password", "")
+                if lan:
+                    # The first Stump takes chain links on the home Wi-Fi when
+                    # it has a chain secret (CHAIN_LAN); this board stays on
+                    # that Wi-Fi and links to it there (chain.py, beta.56).
+                    hint("It stays on %s and links to the first Stump there; if the router moves the "
+                         "first Stump, it finds it again by itself." % home)
+                    chain_cfg["uplink_ssid"], chain_cfg["uplink_pass"] = home, profile.get("wifi_pass", "")
+                    default_ip = ""
+                    mine = _route_ip("192.0.2.1") or ""
+                    if mine.count(".") == 3 and not mine.startswith("127."):
+                        print("  Looking for the first Stump on this computer's network...")
+                        found = find_stumps(mine.rsplit(".", 1)[0] + ".", skip=(mine,))
+                        for fip, node in found:
+                            print("    %s  %s" % (fip, node.get("name") or "?"))
+                        if found:
+                            default_ip = found[0][0]
+                        else:
+                            print("  None found from here (is this computer on %s?). Its address is the" % home)
+                            print("  \"On the Wi-Fi\" one in its own setup summary.")
+                    while not chain_cfg.get("lan_parent_ip"):
+                        chain_cfg["lan_parent_ip"] = (ask("  The first Stump's address on %s" % home, default_ip) or "").strip()
+                if not lan:
+                    chain_cfg["uplink_ssid"] = ask_wifi("  Wi-Fi name of the Stump this one joins", "LaBuche-Stump.web.app")
+                    chain_cfg["uplink_pass"] = "" if wifi_is_open(chain_cfg["uplink_ssid"]) else \
+                        (ask("  Its Wi-Fi password (blank if open)", "") or "")
+                hint("Its number in the chain: the first Stump is 4, every other one its own.")
+                up = _uplink_number(chain_cfg["uplink_ssid"])
                 while True:
                     try:
-                        chain_cfg["subnet"] = int(ask("  This Stump's number (5-254)", "5"))
+                        chain_cfg["subnet"] = int(ask("  This Stump's number (5-254)", str(up + 1 if up and up < 254 else 5)))
+                        if chain_cfg["subnet"] == up:
+                            print("    %d is the number of the Stump it joins: another one." % up)
+                            continue
                         if 5 <= chain_cfg["subnet"] <= 254:
                             break
                     except ValueError:
                         pass
                     print("    A number from 5 to 254.")
-                chain_cfg["secret"] = ask("  Chain secret (the same as on the first Stump)", "") or ""
+                while True:
+                    chain_cfg["secret"] = ask("  Chain secret (the same as on the first Stump)", "") or ""
+                    if chain_cfg["secret"] or not chain_cfg.get("lan_parent_ip"):
+                        break
+                    print("    Over the home Wi-Fi the first Stump only takes links with a chain secret.")
                 chain_cfg["channel"] = 0
-                print("  Once it's up, check the link from a computer on its Wi-Fi:")
-                print("    python3 provisioner.py --check-chain 192.168.%d.1" % chain_cfg["subnet"])
             if not chain_cfg["secret"]:
                 print("  " + yellow("No secret: anyone on a Stump's Wi-Fi could join the chain."))
         profile["chain"] = chain_cfg
 
-        subhead("The Heltec (LoRa radio)")
+    def sec_heltec():
+        node_name = profile["node_name"]
+        chain_cfg = profile.get("chain")
+        subhead("The Heltec", "The Heltec is the LoRa radio: kilometres of reach, at a few kilobits a second. A "
+                              "Stump board reaches it over Wi-Fi at a fixed address: on the router (the "
+                              "usual way, like your other Stumps) or on the board's own hotspot (no router "
+                              "nearby). Give the Heltec the same address when you set it up (A Heltec for "
+                              "a CAM). On the router, pick an address the router doesn't hand out itself: "
+                              "outside its DHCP range, or reserved for the Heltec on the router.")
         has_heltec = True
         if board_type == "pc":
             link = ask_choice("The Heltec (LoRa radio)", [
@@ -4047,14 +4687,14 @@ def config_wizard(board_type):
                 profile["pc_radio"] = radio
         elif chain_cfg:
             has_heltec = ask_yes_no("Does this Stump have its own Heltec (LoRa radio)?",
-                                    not chain_cfg["uplink_ssid"])
+                                    not chain_cfg["uplink_ssid"] or bool(chain_cfg.get("lan_parent_ip")))
         profile["heltec_enabled"] = has_heltec
         if board_type == "pc" and profile["pc_heltec"] != "wifi":
             # USB or none: no Wi-Fi bridge entry to fill in.
             profile["heltec_host"], profile["heltec_port"] = "192.168.4.2", 7633
         elif not has_heltec:
             profile["heltec_host"], profile["heltec_port"] = "192.168.4.2", 7633
-            print("  No Heltec: this Stump reaches the LoRa mesh through the chain.")
+            hint("No Heltec: it reaches the LoRa mesh through the chain.")
 
         # Same explicit pairing question as the Heltec's own wizard branch
         # above, and for the identical reason: this CAM's own hotspot is a
@@ -4069,42 +4709,49 @@ def config_wizard(board_type):
             profile["heltec_host"] = ask("  The Heltec's address", "192.168.137.2")
             profile["heltec_port"] = 7633
         elif has_heltec and board_type != "pc":
-            print("\nIs the Heltec reaching this CAM through an existing WiFi network (a")
-            print("router), or connected directly to THIS CAM's own hotspot (a")
-            print("standalone pair, no router involved)?")
             pairing = ask_choice(
                 "Heltec Bridge network setup",
-                ["Existing WiFi network (a router)",
+                ["The router (%s, recommended): the Heltec joins it too, like your other Stumps"
+                 % (profile.get("wifi_ssid") or "the Wi-Fi this Stump joins"),
                  "This CAM's own hotspot (standalone pair, no router)"],
             )
             standalone_pair = pairing.startswith("This CAM's")
-            default_bridge_ip = "192.168.4.2" if standalone_pair else "192.168.0.222"
+            profile["heltec_on_hotspot"] = standalone_pair
+            if not standalone_pair:
+                print(dim("  Looking for a free address for the Heltec on the router..."))
+            default_bridge_ip = (_ap_ip(profile).rsplit(".", 1)[0] + "." + str(HELTEC_ON_HOTSPOT)) if standalone_pair \
+                else _router_heltec_ip()
+            if not standalone_pair:
+                hint("A fixed address the router doesn't hand out (often .10-.200), and its own: "
+                     "each Heltec on the router needs a different one (.222, .223, ...). "
+                     "Suggested: the first free one.")
+            if standalone_pair and not profile.get("ssid_name"):
+                # The Heltec joins the hotspot by its name, and every Stump
+                # left on the default name has the same one: with two
+                # Stumps near, it joins whichever it finds first (beta.56,
+                # three WROVERs and a CAM).
+                print(yellow("\n  The Heltec finds this Stump's hotspot by its name, and every Stump on the"))
+                print(yellow("  default name (LaBuche-Stump.web.app) has the same one: it could join another."))
+                print("  This Stump's hotspot gets a name of its own:")
+                profile["ssid_name"] = ask("  Hotspot name", node_name)[:20] or node_name[:20]
+                profile["ssid_include_ip"] = True
             if standalone_pair:
-                print("\nWhen you provision the Heltec, join it to THIS CAM's own hotspot name")
-                print("(its Node name / custom SSID -- open network, no password), with a")
-                print(f"static IP in the 192.168.4.x range. This CAM is always 192.168.4.1,")
-                print(f"so the Heltec needs a different address here -- suggested: {default_bridge_ip}")
+                ssid_now = preview_ssid(profile.get("ssid_name"), _ap_ip(profile), profile.get("ssid_include_ip", False))[0]
+                hint("The Heltec joins %s (open, no password) at a fixed address." % ssid_now)
 
-            heltec_host = ask(
-                "Heltec Bridge IP (the static IP set on the Heltec via\n"
-                "  'rnodeconf <port> -w STATION --ip ...')", default_bridge_ip
-            )
-            heltec_port = ask(
-                "Heltec Bridge port (fixed by Reticulum's own protocol --\n"
-                "  leave as-is unless you know otherwise)", "7633"
-            )
-            profile["heltec_host"] = heltec_host
-            try:
-                profile["heltec_port"] = int(heltec_port)
-            except ValueError:
-                print(f"  '{heltec_port}' isn't a number -- keeping the default 7633.")
-                profile["heltec_port"] = 7633
+            profile["heltec_host"] = ask("Heltec Bridge IP", default_bridge_ip) or default_bridge_ip
+            if not standalone_pair:
+                hint("Give the Heltec this same address in its own setup (A Heltec for a CAM > the router).")
+            # Reticulum's own port for an RNode over Wi-Fi: not a question.
+            profile["heltec_port"] = 7633
 
+
+    def sec_rest_custom():
         # ---- Packs ----
         # Asked before the persona and the theme: a pack can bring both.
         try:
             fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
-            packs = choose_packs(fw)
+            packs = choose_packs(fw, one_list=True)
         except Exception as e:
             print(f"  (pack scan skipped: {e})")
             packs = []
@@ -4115,26 +4762,10 @@ def config_wizard(board_type):
         pack_themes = [p["spec"]["theme"] for p in packs if p["spec"].get("theme", {}).get("name")]
 
         # ---- Local greeter name ----
-        subhead("The bot")
-        print("The node's bot has a name: it's who answers '!' commands in the")
-        print("chat (and the Concierge, a hidden page at /concierge). Cosmetic,")
-        print("and separate from the node name above, which is what mesh peers see.")
+        print()
+        hint("The bot answers '!' commands in the chat; the auto-reply goes once to each mesh "
+             "peer's first message (blank: none).")
         profile["bot_name"] = ask("  Bot's name", persona.get("bot_name") or "BarKeep")
-
-        # ---- What the Wi-Fi list will actually show ----
-        preview, clipped = preview_ssid(profile["node_name"])
-        print("\n  The node's own Wi-Fi network will appear as:")
-        print("    %s   (%d/32 characters)" % (preview, len(preview)))
-        if clipped:
-            print("    NOTE: the name was shortened to fit both addresses.")
-            print("    A shorter node name keeps it whole.")
-
-        # ---- Mesh auto-reply ----
-        print("\nWhen a mesh peer messages this node for the FIRST time, it can")
-        print("send back a fixed line -- where the node is, what it offers, how")
-        print("to reach it. Sent once per peer, not per message: every LXMF send")
-        print("costs real airtime, so replying to every message would be noise.")
-        print("Leave blank for no auto-reply.")
         while True:
             greeting = ask("  Auto-reply text (max 200 chars)", persona.get("mesh_greeting") or "")
             if greeting is None:
@@ -4153,15 +4784,13 @@ def config_wizard(board_type):
         # the wizard starts.
         try:
             fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
-            profile["plugin_config"] = configure_plugins(fw, extra=_pack_plugin_specs(packs))
+            profile["plugin_config"] = configure_plugins(fw, extra=_pack_plugin_specs(packs), preset=_password_keys(profile))
         except Exception as e:
             print(f"  (plugin scan skipped: {e})")
             profile["plugin_config"] = {}
 
         # ---- Credit economy ----
-        subhead("File sharing")
-        print("File sharing can run as a credit economy (bring something to take")
-        print("something) or completely free. Free mode hides the credit UI entirely.")
+        print()
         credit_choice = ask_choice(
             "How should file sharing work?",
             [
@@ -4199,18 +4828,8 @@ def config_wizard(board_type):
         # Which visitor features this node offers. One that's off is gone:
         # no tile, no link, and its addresses answer "not offered here".
         # Turning chat off also turns off chat over the mesh.
-        subhead("Features")
-        print("Which features should this node offer? (A feature that's off is")
-        print("removed entirely: no tile, no link, its pages answer 'not offered'.)")
-        picked = []
-        for key, label in (
-            ("chat", "Chat -- rooms and DMs, on WiFi and over the mesh"),
-            ("billboard", "Billboard -- the bulletin board"),
-            ("files", "File sharing -- upload and download"),
-            ("about", "About page -- where this came from, how to connect"),
-        ):
-            if ask_yes_no("  Offer " + label + "?", True):
-                picked.append(key)
+        print()
+        picked = ask_features()
         if not picked:
             print("  With nothing enabled, visitors see only the logo and title.")
             if not ask_yes_no("  Keep it that way?", False):
@@ -4219,21 +4838,16 @@ def config_wizard(board_type):
         profile["features"] = picked
 
         # ---- Propagation node ----
-        subhead("Propagation node")
-        print("Run an LXMF propagation node? It holds messages for people who")
-        print("are offline (FireFly, Sideband) and hands them over when they're")
-        print("back. Needs the SD card. Each stored message costs ~30 s of")
-        print("background work on this board. Can be switched later in /admin.")
+        print()
+        hint("A propagation node holds messages for people who are offline and hands them over "
+             "when they're back (needs the SD card; can be switched in /admin).")
         profile["propagation_node"] = ask_yes_no("  Run a propagation node?", False)
 
         # ---- Look ----
         # Site-wide: every page and the chat use it, for every visitor.
         # A browser can still pick its own from /admin; that only
         # changes that one browser.
-        subhead("Look")
-        print("Pick the node's look. It applies to every page and the chat, for")
-        print("everyone. (Anyone with the admin password can still switch their")
-        print("own browser from /admin -- that changes nothing for other visitors.)")
+        print()
         looks = [
             "Amber -- warm dark, the original look",
             "Phosphor -- green terminal on near-black",
@@ -4248,12 +4862,331 @@ def config_wizard(board_type):
         look = ask_choice("Theme:", looks)
         profile["theme"] = look.split(" ", 1)[0].lower()
 
+    def sec_passwords():
+        subhead("Passwords", "The admin password opens /admin (settings, plugins, the board's state). "
+                             "The fserv bot's password lets someone edit the bot's dialogue from the chat; "
+                             "blank turns editing off. Note both down: they're shown again in the review.")
+        hint("The admin password is required. The bot can share it.")
+        while True:
+            pw = ask("Admin password (/admin)", profile.get("admin_password") or None)
+            if pw:
+                break
+            print("    " + yellow("A password is needed: without one /admin stays locked."))
+        profile["admin_password"] = pw
+        # An answers file from before beta.58 named the bot's password
+        # "fserv bot operator password": still read.
+        legacy = ANSWERS["map"] is not None and "fserv bot operator password" in ANSWERS["map"]
+        if ask_yes_no("Use the same password for the fserv bot?",
+                      not legacy and profile.get("fserv_password", pw) == pw):
+            profile["fserv_password"] = pw
+        else:
+            profile["fserv_password"] = ask("fserv bot operator password (blank: editing off)",
+                                            "" if profile.get("fserv_password") == pw else profile.get("fserv_password", ""))
+
+    def sec_rest(custom):
+        subhead("Everything else", "These all have working defaults, and most can be changed later in "
+                                   "/admin. Answer n to go through them now: packs, the bot, the plugins' "
+                                   "settings, file sharing, features, the propagation node, the look.")
+        for line in rest_defaults_text(profile):
+            print("  " + dim(line))
+        # With an answers file every old question is consulted, as before.
+        if ask_yes_no("Keep these defaults? (n: go through them)", ANSWERS["map"] is None):
+            apply_rest_defaults(profile)
+        else:
+            custom()
+
+    if board_type in ("cam", "pc"):
+        sections = [("Name", sec_name)] + \
+            ([("Wi-Fi", sec_wifi)] if board_type == "cam" else []) + \
+            [("Chain", sec_chain), ("The Heltec", sec_heltec), ("Passwords", sec_passwords),
+             ("Everything else", lambda: sec_rest(sec_rest_custom))]
+        STEP["of"] = len(sections)
+        for i, (title, fn) in enumerate(sections):
+            STEP["n"] = i + 1
+            if title != "Name":            # asked first, above
+                fn()
+        STEP["n"] = STEP["of"] = 0
+        review_answers(profile, sections)
+        profile.setdefault("plugin_config", {}).update(_password_keys(profile))
+    node_name = profile["node_name"]
+
     CONFIG_OUT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = CONFIG_OUT_DIR / f"{node_name.replace(' ', '_')}.json"
     with open(out_path, "w") as f:
         json.dump(profile, f, indent=2)
     print(f"\nProfile saved to {out_path}")
     return profile, out_path
+
+
+# The Heltec's fixed address on its Stump's hotspot: past the addresses the
+# hotspot hands out to phones (ESP-IDF's DHCP server: .2 to .101). It was
+# .2, the first phone's address too (beta.56: a Mac got 192.168.6.2, the
+# Heltec's address, before the Heltec was on).
+HELTEC_ON_HOTSPOT = 200
+
+
+def _ap_ip(profile):
+    """This Stump's own hotspot address: 192.168.<its chain number>.1."""
+    chain = profile.get("chain") or {}
+    return "192.168.%d.1" % int(chain.get("subnet", 4)) if chain.get("enabled") else DEFAULT_AP_IP
+
+
+def _uplink_number(ssid):
+    """The chain number in a Stump hotspot's name ("LaBuche1 192.168.5.1"
+    -> 5), or None (the first Stump's 192.168.4.1, or a plain Wi-Fi)."""
+    import re
+    m = re.search(r"192\.168\.(\d+)\.1$", (ssid or "").strip())
+    return int(m.group(1)) if m and int(m.group(1)) >= 5 else None
+
+
+def network_check(port, profile, addrs=None, get=None, wait_s=120, sleep=None, mine=None):
+    """After the setup: does this computer reach the board at its address
+    on the router, and is its Heltec connected? (ok, what was found, the
+    address to open). The board was just restarted: waits for it to come
+    up (wait_s). A board left on the hotspot way, or a computer on another
+    network, isn't a pass: it's said why."""
+    get = get or _get_json
+    sleep = sleep or time.sleep
+    banner("Reaching it from this computer")
+    if not addrs or not addrs.get("sta"):
+        print("  Asking the board for its addresses...")
+        addrs = get_stump_ip(port) or {}
+    sta = addrs.get("sta")
+    if not sta:
+        return False, "it isn't on the router (no address there): check the Wi-Fi name and password", None
+    if _in_chain_hotspot(sta):
+        return False, ("it joined another Stump's hotspot (%s at %s), not the router: answer the setup "
+                       "questions again and pick the router" % (addrs.get("ssid") or "?", sta)), None
+    mine = mine if mine is not None else (_route_ip(sta) or "")
+    if mine.rsplit(".", 1)[0] != sta.rsplit(".", 1)[0]:
+        return False, ("this computer (%s) isn't on the board's network (%s at %s): join it, then "
+                       "python3 provisioner.py --diag %s" % (mine or "?", addrs.get("ssid") or "the router", sta, port)), \
+            "http://%s/" % sta
+    url = "http://%s/" % sta
+    print("  Opening %snode.json (the board takes up to a minute to come up)..." % url)
+    node, t0, err = None, time.time(), ""
+    while time.time() - t0 < wait_s:
+        try:
+            node = get(url + "node.json", timeout=4)
+            break
+        except Exception as e:
+            err = str(e)
+            sleep(5)
+    if not isinstance(node, dict):
+        return False, "its page doesn't answer at %s (%s)" % (url, err or "no answer"), url
+    want = (profile or {}).get("node_name")
+    if want and node.get("name") and node["name"] != want:
+        return False, "another Stump answers at %s (%s, not %s)" % (url, node["name"], want), url
+    if not (profile or {}).get("heltec_enabled", True if profile is None else False):
+        return True, "its page answers at %s" % url, url
+    hw, t0 = {}, time.time()
+    while time.time() - t0 < min(wait_s, 60):
+        try:
+            hw = get(url + "hw.json", timeout=4)
+        except Exception:
+            hw = {}
+        if hw.get("state") in ("online", "none"):
+            break
+        sleep(5)
+    st = hw.get("state")
+    if st == "online":
+        return True, "its page answers at %s, and its Heltec is connected" % url, url
+    if st == "none":
+        return True, "its page answers at %s (no Heltec of its own)" % url, url
+    errs = "; ".join(r.get("error") or r.get("state") or "" for r in hw.get("radios") or []) or "no answer"
+    return False, "its page answers at %s, but its Heltec isn't connected (%s)" % (url, errs), url
+
+
+FEATURES = (("chat", "Chat"), ("billboard", "Billboard"), ("files", "File sharing"), ("about", "About page"))
+
+
+def ask_features():
+    """Which visitor features this node offers, as one answer: Enter keeps
+    all four (the per-feature questions stay for answers files)."""
+    if ANSWERS["map"] is not None or ANSWERS["record"] is not None:
+        return [k for k, label in FEATURES if ask_yes_no("  Offer " + label + "?", True)]
+    print("  Features: " + "  ".join("%d %s" % (i, label) for i, (k, label) in enumerate(FEATURES, 1)))
+    while True:
+        raw = ask("  Features to offer (Enter: all four, or the numbers to keep)", "")
+        if not raw:
+            return [k for k, _ in FEATURES]
+        try:
+            nums = sorted(set(int(n) for n in raw.replace(",", " ").split()))
+        except ValueError:
+            nums = [0]
+        if nums and all(1 <= n <= len(FEATURES) for n in nums):
+            return [FEATURES[n - 1][0] for n in nums]
+        print("    Numbers from 1 to %d." % len(FEATURES))
+
+
+def _password_keys(profile):
+    """The two passwords as the plugins' settings: /admin's and the fserv
+    bot's (asked once, in the setup's essentials)."""
+    out = {}
+    if profile.get("admin_password"):
+        out["AUTH_ADMIN_PASSWORD"] = profile["admin_password"]
+    if "fserv_password" in profile:
+        out["FSERVBOT_OP_PASSWORD"] = profile["fserv_password"]
+    return out
+
+
+def rest_defaults_text(profile):
+    return ["Packs: none   Look: Amber   Features: chat, billboard, files, about",
+            "File sharing: free   Propagation node: off   Bot: BarKeep, no auto-reply"]
+
+
+def apply_rest_defaults(profile):
+    """The setup's "keep these defaults": what answering every remaining
+    question with Enter gives, without the questions."""
+    profile["packs"] = []
+    profile["bot_name"] = "BarKeep"
+    profile["mesh_greeting"] = ""
+    try:
+        fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
+        profile["plugin_config"] = configure_plugins(fw, preset=_password_keys(profile), quiet=True)
+    except Exception:
+        profile["plugin_config"] = _password_keys(profile)
+    profile["credits_enabled"] = False
+    profile["credit_weights"] = DEFAULT_CREDIT_WEIGHTS.copy()
+    profile["features"] = [k for k, _ in FEATURES]
+    profile["propagation_node"] = False
+    profile["theme"] = "amber"
+
+
+def review_lines(profile):
+    """Every answer, for the review card (the passwords and the secret in
+    full: they're for noting down)."""
+    out = ["Name           %s" % profile.get("node_name")]
+    if profile.get("board_type") == "cam":
+        out.append("Its hotspot    %s" % preview_ssid(profile.get("ssid_name"), _ap_ip(profile),
+                                                     profile.get("ssid_include_ip", False))[0])
+        out.append("Wi-Fi          %s" % (profile.get("wifi_ssid") or "none (hotspot only)"))
+    ch = profile.get("chain") or {}
+    if not ch.get("enabled"):
+        out.append("Chain          none")
+    elif not ch.get("uplink_ssid"):
+        out.append("Chain          the first Stump, channel %s" % ch.get("channel"))
+    elif ch.get("lan_parent_ip") or ch.get("parent_ip"):
+        out.append("Chain          number %s, over the router to %s" % (ch.get("subnet", "-"),
+                                                                      ch.get("lan_parent_ip") or ch.get("parent_ip")))
+    else:
+        out.append("Chain          number %s, through %s" % (ch.get("subnet"), ch.get("uplink_ssid")))
+    if ch.get("enabled"):
+        out.append("Chain secret   %s" % (ch.get("secret") or "none (anyone on a Stump's Wi-Fi can join)"))
+    if profile.get("board_type") == "cam":
+        if not profile.get("heltec_enabled", True):
+            out.append("Heltec         none")
+        else:
+            out.append("Heltec         %s, on %s" % (profile.get("heltec_host"),
+                                                     "its own hotspot" if profile.get("heltec_on_hotspot") else "the router"))
+    out.append("Admin password %s" % profile.get("admin_password"))
+    fp = profile.get("fserv_password")
+    out.append("Bot password   %s" % ("the same" if fp == profile.get("admin_password") else (fp or "none (editing off)")))
+    packs = [Path(p).name.replace("-pack", "") for p in profile.get("packs") or []]
+    out.append("Packs          %s" % (", ".join(packs) or "none"))
+    out.append("Look           %s   Features: %s" % ((profile.get("theme") or "amber").capitalize(),
+                                                    ", ".join(profile.get("features") or []) or "none"))
+    out.append("Files          %s   Propagation node: %s" % ("credits" if profile.get("credits_enabled") else "free",
+                                                           "on" if profile.get("propagation_node") else "off"))
+    return out
+
+
+def review_answers(profile, sections):
+    """The answers on one card before anything touches the board: Enter
+    goes on, e asks one section again (1.0.0-beta.58). Skipped with an
+    answers file (nobody at the keyboard)."""
+    if ANSWERS["map"] is not None or ANSWERS["record"] is not None:
+        return
+    while True:
+        box("Your answers", review_lines(profile))
+        raw = _in("Enter to go on %s e to change a section: " % ("·" if _fancy() else "-")).strip().lower()
+        if raw != "e":
+            return
+        title = ask_choice("Which section?", [t for t, _ in sections])
+        dict(sections)[title]()
+
+
+HELTEC_FIRST = 222        # a Heltec on the router: .222, .223, ... (past most DHCP ranges)
+
+
+def _router_heltec_ip(probe=None, stumps=None):
+    """A Heltec's fixed address on the router: the first free one from .222
+    on this computer's network (when it's on one). With three Heltecs on
+    one router, each needs its own (1.0.0-beta.58: it was always .222, so
+    the second and third Heltecs took the first one's address). Taken:
+    something answers there (_heltec_addr_taken), or a Stump found on
+    this network says its Heltec is there (_stumps_heltecs) -- a Heltec
+    that's off still counts."""
+    mine = _route_ip("192.0.2.1") or ""
+    prefix = mine.rsplit(".", 1)[0] + "." if mine.count(".") == 3 and not mine.startswith("127.") else "192.168.0."
+    return _free_heltec_ip(prefix, probe=probe, stumps=stumps)
+
+
+def _free_heltec_ip(prefix, probe=None, stumps=None, first=HELTEC_FIRST):
+    probe = probe or _heltec_addr_taken
+    taken = set(_stumps_heltecs(prefix) if stumps is None else stumps)
+    cands = [prefix + str(n) for n in range(first, 255) if prefix + str(n) not in taken][:12]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        busy = list(pool.map(probe, cands))
+    for ip, b in zip(cands, busy):
+        if not b:
+            return ip
+    return prefix + str(first)
+
+
+def _heltec_addr_taken(ip, port=7633, timeout=0.5):
+    """Something at this address: a Heltec answering on Reticulum's port,
+    or any device refusing it (it's there)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((ip, port))
+        return True
+    except ConnectionRefusedError:
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _stumps_heltecs(prefix, find=None, get=None):
+    """The Heltec addresses the Stumps on this network say they use (their
+    /hw.json), for one that's switched off right now."""
+    import re
+    get = get or _get_json
+    out = set()
+    try:
+        found = (find or find_stumps)(prefix, get=get)
+    except Exception:
+        return out
+    for ip, _ in found:
+        try:
+            hw = get("http://%s/hw.json" % ip, timeout=1.5)
+        except Exception:
+            continue
+        for r in (hw.get("radios") or []) if isinstance(hw, dict) else []:
+            for v in r.values() if isinstance(r, dict) else []:
+                out.update(re.findall(re.escape(prefix) + r"\d{1,3}", str(v)))
+    return out
+
+
+def _ask_profile(board_type, erased):
+    """The settings to install: fresh answers, or -- only on a board that
+    isn't being erased -- none, keeping its own. Settings saved by an
+    earlier run are never reused: they carried old choices into a new
+    board without saying so (beta.56: a WROVER kept joining a hotspot
+    after the home-Wi-Fi way was chosen)."""
+    if erased:
+        print("  Flashing erases the board's settings: it gets new ones now.")
+        return config_wizard(board_type)[0]
+    new = "Answer the setup questions"
+    keep = "Keep the board's own settings (only an update)"
+    if ask_choice("Settings for this Stump:", [new, keep]) == keep:
+        return None
+    return config_wizard(board_type)[0]
 
 
 def push_config_to_board(port, board_type, profile):
@@ -4527,6 +5460,9 @@ def _generate_config_py(local_config_path, node_name, wifi_ssid, wifi_pass, helt
             "CHAIN_SUBNET": int(chain.get("subnet", 4)),
             "CHAIN_CHANNEL": int(chain.get("channel", 0) or 0),
             "CHAIN_SECRET": chain.get("secret", ""),
+            # A board member over the home Wi-Fi (chain.py); "" otherwise,
+            # so answering the questions again clears it.
+            "CHAIN_PARENT_IP": chain.get("lan_parent_ip", ""),
         }
         rebuilt = []
         for line in out:
@@ -4539,7 +5475,7 @@ def _generate_config_py(local_config_path, node_name, wifi_ssid, wifi_pass, helt
         if want:
             out.append("\n# ---- Chain: Stumps linked over Wi-Fi, docs/CHAIN.md (added by the Provisioner) ----\n")
             for k in ("CHAIN_ENABLED", "CHAIN_UPLINK_SSID", "CHAIN_UPLINK_PASS", "CHAIN_SUBNET",
-                      "CHAIN_CHANNEL", "CHAIN_SECRET"):
+                      "CHAIN_CHANNEL", "CHAIN_SECRET", "CHAIN_PARENT_IP"):
                 if k in want:
                     out.append("%s = %r\n" % (k, want[k]))
     if mesh_greeting is not None and not saw_greeting:
@@ -4573,6 +5509,24 @@ def _generate_config_py(local_config_path, node_name, wifi_ssid, wifi_pass, helt
     return "".join(out)
 
 
+def _in_chain_hotspot(ip):
+    """An address on a Stump's hotspot (192.168.4+.x, not the Stump's
+    own .1): what a chain member gets on the Stump above's Wi-Fi."""
+    p = (ip or "").split(".")
+    return p[:2] == ["192", "168"] and p[2].isdigit() and int(p[2]) >= 4 and p[3] != "1"
+
+
+def _sta_note(addrs):
+    """The summary's line for the address on the Wi-Fi the board joined:
+    named for that Wi-Fi; in a chain, said to be the Stump above's
+    hotspot (beta.56: "On the Wi-Fi 192.168.4.3" read as a missing home
+    address)."""
+    ssid = addrs.get("ssid")
+    if _in_chain_hotspot(addrs["sta"]):
+        return ("Via the chain", "http://%s/ on %s" % (addrs["sta"], ssid or "the Stump above's Wi-Fi"))
+    return ("On the Wi-Fi", "http://%s/%s" % (addrs["sta"], "  (%s)" % ssid if ssid else ""))
+
+
 def _print_discovered_addrs(addrs, wifi_ssid=None):
     """Prints the board's discovered LAN/AP addresses -- shared by
     --get-ip and the wizard's own post-config address lookup, so both
@@ -4584,9 +5538,17 @@ def _print_discovered_addrs(addrs, wifi_ssid=None):
     easily that gets lost in a wall of otherwise-identical plain text.
     """
     if addrs.get("sta"):
-        label = f" (from '{wifi_ssid}')" if wifi_ssid else ""
+        ssid = addrs.get("ssid") or wifi_ssid
+        label = f" (from '{ssid}')" if ssid else ""
         print(bold(f"LAN IP{label}: ") + bold(green(addrs["sta"])))
-        print("  -- reachable from anyone else on that same network:")
+        if _in_chain_hotspot(addrs["sta"]):
+            # In a chain the Wi-Fi it joined is the Stump above's hotspot,
+            # not the home network (beta.56: a laptop on the home Wi-Fi
+            # couldn't open 192.168.4.3 and took it for a fault).
+            print("  -- that's the hotspot of the Stump it joins (a chain), not your home")
+            print("     Wi-Fi: open it from a device on that hotspot, or on this Stump's own.")
+        else:
+            print("  -- reachable from anyone else on that same network:")
         print("     " + cyan(f"http://{addrs['sta']}/billboard"))
     if addrs.get("ap"):
         print(bold("AP IP (node's own hotspot): ") + bold(green(addrs["ap"])))
@@ -4619,6 +5581,11 @@ def get_stump_ip(port, retries=3, retry_delay=2):
         "ap = network.WLAN(network.AP_IF)\n"
         "sta_ip = sta.ifconfig()[0] if sta.active() and sta.isconnected() else ''\n"
         "ap_ip = ap.ifconfig()[0] if ap.active() else ''\n"
+        "try:\n"
+        "    ss = sta.config('essid') if sta_ip else ''\n"
+        "except Exception:\n"
+        "    ss = ''\n"
+        "print('SSID:' + ss)\n"
         "print('STA:' + sta_ip + ' AP:' + ap_ip)\n"
     )
     for attempt in range(retries):
@@ -4626,11 +5593,16 @@ def get_stump_ip(port, retries=3, retry_delay=2):
         out = out.strip()
         if "STA:" in out and "AP:" in out:
             sta_part = out.split("STA:", 1)[1].split(" AP:")[0].strip()
-            ap_part = out.split("AP:", 1)[1].strip()
+            ap_lines = out.split("AP:", 1)[1].strip().splitlines()
+            ap_part = ap_lines[0].strip() if ap_lines else ""       # no hotspot yet: "AP:" and nothing
+            ssid = out.split("SSID:", 1)[1].splitlines()[0].strip() if "SSID:" in out else ""
             if sta_part or ap_part:
-                return {"sta": sta_part or None, "ap": ap_part or None}
+                # The query stopped the Stump (mpremote): start it again.
+                run(["mpremote", "connect", port, "reset"], timeout=15)
+                return {"sta": sta_part or None, "ap": ap_part or None, "ssid": ssid or None}
         if attempt < retries - 1:
             time.sleep(retry_delay)
+    run(["mpremote", "connect", port, "reset"], timeout=15)
     return None
 
 
@@ -4681,13 +5653,13 @@ def erase_flash(port, board=None):
     True if erased."""
     banner("ERASE A BOARD'S FLASH — %s" % port)
     if board is None:
-        board = ask_choice("Which board is on %s?" % port, ["A Stump CAM", "A Heltec"])
+        board = ask_choice("Which board is on %s?" % port, ["A Stump board (CAM or WROVER)", "A Heltec"])
         board = "cam" if board and board.startswith("A Stump") else "heltec"
     if board == "cam":
         print("  Everything on the CAM's flash goes: MicroPython, the Stump, its identity")
         print("  (a new one is made: it's a new node to the mesh), its settings, the chat")
         print("  and billboard kept on flash. Its SD card -- files, tools -- isn't touched.")
-        print("  Afterwards: run the Provisioner, \"A Stump CAM\", to set it up again.")
+        print("  Afterwards: run the Provisioner, \"A Stump board\", to set it up again.")
     else:
         print("  Everything on the Heltec's flash goes: the RNode firmware, its radio")
         print("  settings, and its Bluetooth pairing (forget it on the computer/phone too).")
@@ -4811,7 +5783,7 @@ def wipe_sd_card(port, skip_confirmation=False, board_type=None):
 # Diagnostics
 # ---------------------------------------------------------------------------
 
-def diagnostics(port, board_type=None, interactive=True):
+def diagnostics(port, board_type=None, interactive=True, final=True):
     banner(f"DIAGNOSTIC SUITE — {port}")
     results = {}
 
@@ -4932,7 +5904,8 @@ def diagnostics(port, board_type=None, interactive=True):
         print("    its address -- find it with:")
         print("    " + cyan(f"python3 provisioner.py --get-ip {port}"))
         print(bold("  AP IP:") + "  join the board's own hotspot, then browse to")
-        print("    " + cyan("http://192.168.4.1/"))
+        print("    " + cyan("http://192.168.4.1/") + "  -- a Stump in a chain: 192.168.<its number>.1,")
+        print("    the address at the end of its hotspot's name (\"LaBuche1 192.168.5.1\")")
         print()
         print("Either one loading the BarKeep page confirms the board is up and")
         print("serving requests correctly.")
@@ -4943,9 +5916,19 @@ def diagnostics(port, board_type=None, interactive=True):
         print(f"  {k:<15} {label}")
     all_relevant_passed = all(v for v in results.values() if v is not None)
     if all_relevant_passed:
-        print("\n" + bold(green("CERTIFIED FOR FIELD DEPLOYMENT")))
+        # In a setup the network check comes after (network_check): the
+        # certificate waits for it.
+        print("\n" + bold(green("CERTIFIED FOR FIELD DEPLOYMENT" if final else "USB CHECKS PASSED")))
     else:
         print("\n" + bold(yellow("NOT CERTIFIED")) + " — resolve failures above before deploying.")
+    if board_type not in ("heltec", "heltec_transport"):
+        # mpremote stopped the Stump to ask its questions, and it stays
+        # stopped: started again here, or the board looks dead -- no page,
+        # no captive portal -- until someone presses EN (beta.56).
+        print("\n  Starting the Stump again (the checks stopped it)...")
+        ok, _ = run(["mpremote", "connect", port, "reset"], timeout=15)
+        print("  " + ("Restarted: give it about 40 s to come up." if ok else
+                      "Couldn't restart it over USB: press EN (or unplug and replug it)."))
     return results
 
 
@@ -4959,8 +5942,7 @@ def _cam_after_board(r, port, app_dir):
     # ── Questions
     r.start("Questions")
     print("Everything is asked now, so the rest can run while you're away.")
-    flash = ask_yes_no(f"Flash MicroPython onto {port}? (erases the board: yes for a new or "
-                       "broken board, no to keep it and only update)", True)
+    flash, keep, chip, image = ask_flash(port)
     upload = bool(app_dir) and (flash or ask_yes_no(
         "Upload the Stump files? (keeps the board's settings)", True))
     global SKIP_TOOLS
@@ -4968,9 +5950,7 @@ def _cam_after_board(r, port, app_dir):
         "Copy the Tools page's files to its SD card too? They're the slow part: ~20-25 min "
         "the first time and after each update (the firmware bundle and the Provisioner change). "
         "No: the node works the same; only its /tools downloads stay as they were", True)
-    profile = None
-    if ask_yes_no("Answer the setup questions? (no: the board keeps its settings)", True):
-        profile, _ = config_wizard("cam")
+    profile = _ask_profile("cam", erased=flash and not keep)
     verify = ask_yes_no("Run the diagnostic suite at the end?", True)
     r.end()
     left = sum((r.expected(n)[0] or 0) for n, _ in r.steps[r.index + 1:])
@@ -4982,10 +5962,13 @@ def _cam_after_board(r, port, app_dir):
         "You can step away: the summary at the end says how it went."])
 
     # ── Flash
+    _free_the_port(port)
     r.start("Flash")
     flashed = False
-    if flash:
-        flashed, flashed_port = flash_cam_micropython(port)
+    if flash and image is None:
+        r.end("fail", "no MicroPython image (section 3)")
+    elif flash:
+        flashed, flashed_port = flash_cam_micropython(port, image, chip, erase=not keep)
         if flashed and flashed_port and flashed_port != port:
             # Bootloader recovery can land the board on another port.
             print(f"\nThe board moved to {flashed_port} during flashing: using that from here.")
@@ -5015,7 +5998,12 @@ def _cam_after_board(r, port, app_dir):
 
     # ── Install
     r.start("Install")
-    if profile is None:
+    addrs = None
+    if flash and not flashed:
+        # The board has no Stump on it (or one half erased): settings and
+        # packs on bare MicroPython only fail (beta.56: rnfs's SD files).
+        r.end("skip", "the flash didn't work")
+    elif profile is None:
         r.end("skip", "nothing new to install")
     else:
         ok = push_config_to_board(port, "cam", profile)
@@ -5031,7 +6019,7 @@ def _cam_after_board(r, port, app_dir):
             print()
             _print_discovered_addrs(addrs, wifi_ssid=profile.get("wifi_ssid"))
             if addrs.get("sta"):
-                r.note("On the Wi-Fi", "http://%s/" % addrs["sta"])
+                r.note(*_sta_note(addrs))
             if addrs.get("ap"):
                 r.note("Its own Wi-Fi", "http://%s/" % addrs["ap"])
         else:
@@ -5051,15 +6039,30 @@ def _cam_after_board(r, port, app_dir):
 
     # ── Verify
     r.start("Verify")
+    if flash and not flashed:
+        r.end("skip", "the flash didn't work")
+        r.summary("Re-check any time: python3 provisioner.py --diag %s" % port)
+        print("Fix the flash (section 4), then run this again.")
+        return
     rel_ok, rel_text, rel = release_check(port, app_dir)
     print(("" if rel_ok else red(_glyphs()["fail"] + " ")) + "Release: " + rel_text)
     r.note("Release", (rel + " " + _glyphs()["done"]) if rel_ok else red(rel_text))
     if not rel_ok and not verify:
         r.end("fail", rel_text)
     elif verify:
-        results = diagnostics(port, "cam")
+        results = diagnostics(port, "cam", final=False)
+        # Reached the way people will reach it, not only over USB: the
+        # board's page from this computer at its address on the router,
+        # and its Heltec connected (beta.56: "certified" while the address
+        # it gave worked from nowhere this computer was).
+        ok_net, why_net, url = network_check(port, profile, addrs)
+        results["reached"] = ok_net
+        if url:
+            r.note("Open it at", url)
+        print(("  " + green(_glyphs()["done"]) if ok_net else "  " + red(_glyphs()["fail"])) + " " + why_net)
         passed = all(v for v in results.values() if v is not None)
-        r.end("done" if passed else "fail", "certified" if passed else "NOT certified: see the summary above")
+        r.end("done" if passed else "fail", "certified" if passed else "NOT certified: " +
+              ("its page from this computer: " + why_net if not ok_net else "see the summary above"))
     else:
         r.end("skip")
     if not r.summary("Re-check any time: python3 provisioner.py --diag %s" % port):
@@ -5069,7 +6072,7 @@ def _cam_after_board(r, port, app_dir):
 
 # What the Provisioner sets up, and the route each one takes.
 ROLES = [
-    ("cam", "A Stump CAM", "the ESP32-S3-CAM: pages, chat, files, mesh"),
+    ("cam", "A Stump board", "an ESP32-S3-CAM or ESP32-WROVER: pages, chat, files, mesh"),
     ("heltec", "A Heltec for a CAM", "the RNode radio a CAM reaches over Wi-Fi"),
     ("heltec_transport", "A Heltec relay", "a standalone LoRa repeater, no CAM"),
     ("pc", "A Stump on this computer", "Windows, macOS or Linux, with a Heltec"),
@@ -5079,9 +6082,9 @@ ROLES = [
 
 def route_for(role):
     if role == "cam":
-        return Route("Setting up a Stump CAM", key="cam", steps=[
+        return Route("Setting up a Stump board", key="cam", steps=[
             ("Check", "you", "the tools on this computer, and the Stump firmware folder"),
-            ("Board", "you", "pick the CAM's USB port"),
+            ("Board", "you", "pick the Stump board's USB port"),
             ("Questions", "you", "all of them now: flash or not, name, Wi-Fi, chain, the Heltec, "
                                  "packs, bot, features, look"),
             ("Flash", "auto", "MicroPython onto the board (erases it)"),
@@ -5150,6 +6153,7 @@ def fix_menu():
         ("Run the diagnostic suite on a board", "diag"),
         ("Check a chain of Stumps is linked", "chain"),
         ("Find a CAM's addresses", "ip"),
+        ("Update a board to this release's Stump image (keeps its settings)", "image"),
         ("Re-upload the Stump files to a CAM (keeps its settings)", "upload"),
         ("Add a pack to a CAM", "pack"),
         ("Update the Tools page on a CAM's card", "tools"),
@@ -5183,6 +6187,8 @@ def fix_menu():
             print("  No address yet: reset the board, wait a few seconds, and try again.")
     elif what == "upload":
         upload_stump_app(port)
+    elif what == "image":
+        update_image(port)
     elif what == "pack":
         packs = discover_packs()
         chosen = choose_packs(_remembered_path("stump_app_dir") or STUMP_APP_DIR, packs) if packs else []
@@ -5197,6 +6203,38 @@ def fix_menu():
             wipe_sd_card(port, board_type="cam")
     elif what == "erase":
         erase_flash(port)
+
+
+def update_image(port):
+    """Check or fix > Update to this release's image: the image written in
+    place on a board that runs one with the same partition layout (its
+    settings, identity and packs stay), then the files that live on the
+    filesystem (plugins, web, lib) brought up to date. A board without
+    the image, or with another layout, is sent to the full setup."""
+    info = board_image(port)
+    if not info:
+        print("  This board doesn't run a Stump image (its Stump was uploaded file by file).")
+        print("  Give it the image with the full setup: python3 provisioner.py > A Stump board")
+        print("  > 'Put the Stump image on it' (it's erased: the setup questions again).")
+        return False
+    if info.get("partitions") != STUMP_IMAGE_PARTITIONS:
+        print("  This board's image has an older partition layout (%s): updating it means an"
+              " erase. Use the full setup: 'Put the Stump image on it'." % info.get("partitions"))
+        return False
+    if info.get("release") == (_folder_release() or EXPECTED_STUMP_VERSION):
+        print("  The board already runs this release's image (%s)." % info["release"])
+        if not ask_yes_no("  Write it again anyway?", False):
+            return True
+    _free_the_port(port)
+    chip, image = pick_board_firmware(port)
+    if image is None:
+        return False
+    ok, _ = flash_cam_micropython(port, image, chip, erase=False)
+    if not ok:
+        return False
+    print("Waiting for the board to boot the new image...")
+    time.sleep(6)
+    return upload_stump_app(port)
 
 
 def _ask_radio():
@@ -5298,6 +6336,7 @@ def interactive_wizard():
         return
 
     # ── Flash
+    _free_the_port(port)
     r.start("Flash")
     flashed = False
     if role == "heltec_transport":
@@ -5364,7 +6403,7 @@ def interactive_wizard():
                     print()
                     _print_discovered_addrs(addrs, wifi_ssid=profile.get("wifi_ssid"))
                     if addrs.get("sta"):
-                        r.note("On the Wi-Fi", "http://%s/" % addrs["sta"])
+                        r.note(*_sta_note(addrs))
                     if addrs.get("ap"):
                         r.note("Its own Wi-Fi", "http://%s/" % addrs["ap"])
                 else:
@@ -5475,6 +6514,94 @@ def _board_files(fw):
     return files
 
 
+def retired_files(fw):
+    """The RETIRED_FILES this firmware doesn't ship again, as they'd be on a
+    Stump: a module as its .py and its compiled .mpy."""
+    shipped = set(_board_files(fw))
+    out = []
+    for rel in RETIRED_FILES:
+        if rel in shipped or not _belongs_on_board(rel):
+            continue
+        out.append(rel)
+        if rel.endswith(".py"):
+            out.append(rel[:-3] + ".mpy")
+        elif rel.endswith(".mpy") and rel[:-4] + ".py" not in shipped:
+            out.append(rel[:-4] + ".py")
+    return sorted(set(out))
+
+
+def _retired_kept(rel, has_install, builtins):
+    """A retired path inside a folder that is a plugin the firmware doesn't
+    ship (a pack's, say) is left alone: it's that plugin's file now."""
+    top = rel.split("/")[0] if "/" in rel else None
+    return bool(top) and top not in builtins and has_install(top)
+
+
+def _builtin_plugins(fw):
+    return {name for name, _ in discover_plugins(fw)}
+
+
+def _pc_remove_retired(fw, folder):
+    """Removes from a computer Stump the files an earlier release put there
+    and this one no longer has. Returns their paths."""
+    folder = Path(folder)
+    builtins = _builtin_plugins(fw)
+    has = lambda top: (folder / top / "install.py").is_file() or (folder / top / "install.mpy").is_file()
+    gone = []
+    for rel in retired_files(fw):
+        p = folder / rel
+        if not p.is_file() or _retired_kept(rel, has, builtins):
+            continue
+        try:
+            p.unlink()
+            gone.append(rel)
+        except OSError:
+            pass
+        for d in p.parents:                      # its folder too, once empty (not the Stump's own)
+            if d == folder or folder not in d.parents:
+                break
+            try:
+                d.rmdir()
+            except OSError:
+                break
+    if gone:
+        print("  Removed %d file(s) this release no longer has: %s" % (len(gone), ", ".join(gone)))
+    return gone
+
+
+def _remove_retired_on_board(port, fw):
+    """The same on a board, in one call. Returns how many were removed."""
+    paths = retired_files(fw)
+    if not paths:
+        return 0
+    code = ("import os\n"
+            "def has(t):\n"
+            "    for f in ('/install.py','/install.mpy'):\n"
+            "        try:\n"
+            "            os.stat(t+f)\n"
+            "            return True\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "    return False\n"
+            "gone=[]\n"
+            "for p in %r:\n"
+            "    t=p.split('/')[0] if '/' in p else None\n"
+            "    if t and t not in %r and has(t):\n"
+            "        continue\n"
+            "    try:\n"
+            "        os.remove(p)\n"
+            "        gone.append(p)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "print('RETIRED:'+','.join(gone))\n") % (paths, sorted(_builtin_plugins(fw)))
+    ok, out = run(["mpremote", "connect", port, "exec", code], timeout=60)
+    m = re.search(r"RETIRED:(.*)", out or "") if ok else None
+    gone = [g for g in (m.group(1).strip().split(",") if m else []) if g]
+    if gone:
+        print("  Removed %d file(s) this release no longer has: %s" % (len(gone), ", ".join(gone)))
+    return len(gone)
+
+
 def _copy_if_changed(src, dst):
     """Copies src to dst unless dst is already identical. True if copied."""
     import shutil
@@ -5548,6 +6675,22 @@ def _pc_install_packs(folder, packs):
         tf.write_text(json.dumps(themes, ensure_ascii=False), encoding="utf-8")
 
 
+def arborist_page(here=None, fw=None):
+    """Arborist-<release>.html for this firmware's release, when it's next to
+    this Provisioner (the release zip carries it) or in dist/ (a local
+    build_arborist.py), else None. Only the same release: an Arborist from
+    another one would make a different Stump than this one."""
+    here = Path(here or Path(__file__).resolve().parent)
+    rel = _folder_release(fw or STUMP_APP_DIR)
+    if not rel:
+        return None
+    name = "Arborist-%s.html" % re.sub(r"[^A-Za-z0-9._-]", "_", rel)
+    for p in (here / name, here / "dist" / name):
+        if p.is_file():
+            return p
+    return None
+
+
 def _pc_install_tools(fw, folder):
     """The Tools page's sections in the Stump folder's sd/tools/: local
     copies, so nothing here is slow (no 1 MB limit either)."""
@@ -5576,6 +6719,18 @@ def _pc_install_tools(fw, folder):
     except Exception as e:
         print("  (firmware zip for the Tools page skipped: %s)" % e)
     # (the on-device flasher was retired in 1.0.0-beta.41; no catalog.json)
+    # Arborist, for a visitor's laptop to download (since 1.0.0-beta.49).
+    page = arborist_page(here, fw)
+    if page:
+        for f in sorted((payload / "arborist").glob("README*.md")):
+            _copy_if_changed(f, tools / "arborist" / f.name)
+        _copy_if_changed(page, tools / "arborist" / page.name)
+        for old in (tools / "arborist").glob("Arborist-*.html"):
+            if old.name != page.name:
+                old.unlink()
+    else:
+        print("  (Arborist for the Tools page: not here -- it comes with the release zip,")
+        print("   or build it: python3 scripts/build_arborist.py dist)")
 
 
 def _pc_config_block(profile):
@@ -6475,10 +7630,11 @@ def setup_pc(folder=None, reconfigure=False):
 
     r.start("Firmware")
     n = _pc_copy_firmware(fw, folder)
+    gone = [] if first else _pc_remove_retired(fw, folder)
     rel = _folder_release(folder) or _folder_release(folder / "final_firmware")
     if rel:
         r.note("Release", rel)
-    r.end("done", "%d file(s) updated, Stump %s" % (n, rel or "?"))
+    r.end("done", "%d file(s) updated%s, Stump %s" % (n, ", %d old one(s) removed" % len(gone) if gone else "", rel or "?"))
 
     r.start("Configure")
     profile = None
@@ -6503,6 +7659,15 @@ def setup_pc(folder=None, reconfigure=False):
                                          for name in p["spec"].get("plugins", []))]
         if packs:
             print("Packs on this Stump, brought up to date: " + ", ".join(p["spec"]["name"] for p in packs))
+        # Packs this Stump doesn't have yet (new in this release, or never
+        # chosen): offered, one question each -- an update used to keep the
+        # installed ones only, so a new pack never reached a Stump that
+        # was set up before it existed.
+        have = set(p["spec"]["name"] for p in packs)
+        new = [p for p in found if p["spec"]["name"] not in have]
+        if new:
+            print("Packs this Stump doesn't have: " + ", ".join(p["spec"]["name"] for p in new))
+            packs += choose_packs(fw, new)
     if packs:
         _pc_install_packs(folder, packs)
     _pc_install_tools(fw, folder)
@@ -6593,7 +7758,7 @@ def main():
         # existed in choose_board(); same fix applied here up front.
         heltec_label = "Heltec V3 (Control Plane — RNS/LoRa mesh)"
         heltec_transport_label = "Heltec V3 (Standalone Transport — microReticulum firmware)"
-        cam_label = "ESP32-S3-CAM (Data Plane — local vault + web)"
+        cam_label = "Stump board: ESP32-S3-CAM or ESP32-WROVER (Data Plane — local vault + web)"
         board_choice = ask_choice(
             "What kind of board is this?",
             [heltec_label, heltec_transport_label, cam_label],
@@ -6683,7 +7848,7 @@ def main():
     elif "--install-pack" in args:
         idx = args.index("--install-pack")
         if len(args) < idx + 3:
-            print("Usage: provisioner.py --install-pack PORT PACK [PACK ...]   (a folder or .zip)")
+            print("Usage: provisioner.py --install-pack PORT|STUMP_FOLDER PACK [PACK ...]   (a folder or .zip)")
             sys.exit(1)
         port = args[idx + 1]
         fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
@@ -6692,6 +7857,12 @@ def main():
             print("No pack there (a pack is a folder or .zip with a pack.json).")
             sys.exit(1)
         chosen = choose_packs(fw, packs)
+        if chosen and (Path(port).expanduser() / "stump_pc.py").is_file():
+            # A computer Stump's folder rather than a board's port.
+            _pc_install_packs(Path(port).expanduser(), chosen)
+            _pc_mark_updated(Path(port).expanduser())
+            print("Done: a running Stump restarts by itself in a few seconds, with the pack.")
+            sys.exit(0)
         sys.exit(0 if (chosen and install_packs(port, chosen)) else 1)
     elif "--remove-plugin" in args:
         idx = args.index("--remove-plugin")

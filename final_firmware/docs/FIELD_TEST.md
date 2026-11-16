@@ -7,7 +7,7 @@ lab tests could not settle — they need the real board, radio and phones.
 ## Before you go
 
 - [ ] Download `Stump-1.0.0-beta.21.zip` and `SHA256SUMS` from the
-      [release](https://github.com/ruderigo/LaBuche-Stump/releases),
+      [release](https://github.com/ruderigo/SandBox_Stump_On/releases),
       check them (`shasum -a 256 -c SHA256SUMS` on a Mac; see
       `docs/RELEASE.md` for the signatures), unzip, and work from that
       folder: the Provisioner, the firmware and `packs/` are all in it.
@@ -256,7 +256,7 @@ See `PC.md`. A Mac or a Windows PC, and a Heltec.
       minute or two. `/admin` → *Profils enregistrés*: reset its
       password, log in with the new one. The FireFly app's `/auth`
       button still verifies.
-- [ ] **Stump settings** (`/admin` → System → *Réglages du Stump*), on
+- [ ] **Stump settings** (`/admin` → System → *Réglages de la Bûche*), on
       the laptop and on LaBuche: switch file sharing to a custom economy
       (video 5) and *Who may enter* to hybrid, Save: "Saved. It's in
       place." -- the files page shows the new costs, an unverified

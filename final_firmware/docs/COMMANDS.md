@@ -5,7 +5,7 @@ directly from the running code — not paraphrased. Where a reply is
 shown, that is what the field will actually see, verified against the
 source on the date this document was written.
 
-**Source and released builds**: https://github.com/ruderigo/LaBuche-Stump (stable; beta testing: https://github.com/ruderigo/SandBox_Stump_On)
+**Source and released builds**: https://github.com/ruderigo/SandBox_Stump_On (earlier releases, up to 1.0.0-beta.48: https://github.com/ruderigo/LaBuche-Stump)
 
 **Structure**: identity and access control first, since that's what
 needs the most thorough testing right now — the rest of the chat
@@ -480,6 +480,109 @@ stays on its Stump.
 - [ ] `/msg rod@LaBuche hi` reaches rod privately; rod's answer comes back
 
 ---
+
+### Rooms with a scope (1.0.0-beta.62)
+
+Every room has a **scope**, which says how far it goes:
+
+| Scope | Like | Goes to |
+|---|---|---|
+| `local` | `#main` | this Stump only (any new room, unless set) |
+| `wifi` | `#wifi-mesh` | every Stump of the chain, over its Wi-Fi, never on the air |
+| `lora` | `#lora-mesh` | the chain, and over LoRa the Stumps outside it that agree |
+
+The three built-in rooms keep theirs. An admin sets the others in the
+chat, with **this Stump's /admin password** (each Stump its own):
+
+```
+/create <password> #bavard -wifi           a new room, shared with the chain
+/setchan <password> #bavard -local         back to this Stump only
+/setchan <password>                        the rooms and their scopes
+/create <password> #club -lora             a warning about airtime, then:
+/create <password> #club -lora confirm     done
+```
+
+- **The chain follows.** A scope set on one Stump is set on every Stump of
+  the chain (they trust each other through the chain secret), including a
+  change back to `local`. A Stump that was off picks it up when it's back
+  (the newest change wins).
+- **`-lora` takes airtime.** Every line goes out on the radio, shared with
+  `#lora-mesh` and everyone in range: the command shows a red warning and
+  is done only when typed again with `confirm`. A plugin bot posting in a
+  LoRa room gets a warning from BarKeep in that room, once.
+- **Outside the chain, a LoRa room is offered, never imposed.** A Stump
+  heard over LoRa that isn't in this chain offers its LoRa rooms; here they
+  wait as requests, and BarKeep says so in `#main`:
+
+  ```
+  /chanreq <password>             the requests, numbered
+  1. #club  Grange  (12 min)
+  2. #rando  Grange  (3 min)
+  /chanreq <password> -a 1        accept #club: shared over LoRa with Grange
+  /chanreq <password> -r 2        refuse #rando (not asked again for a day)
+  ```
+
+  Two Stumps that both set the same room to `-lora` share it without asking.
+- **Bots** in a shared room are seen on every Stump that shares it, with
+  their Stump's tag (`Bavard-k7q2@LaBuche`); BarKeep's own answers stay local.
+- **The password stays private.** These commands are answered only to whoever
+  typed them: not posted, not shown to plugins, not logged. Wrong passwords
+  count toward the same lockout as /admin.
+- **Older Stumps** (before 1.0.0-beta.62) don't take part: they see these
+  rooms as local, and nothing of them is sent to them.
+- `/rooms` marks `[Wi-Fi]` and `[LoRa ⚠]` rooms.
+
+### Ops and mods (1.0.0-beta.64)
+
+Room moderation, modelled on rrcd, the RRC hub NomadNet's Channels and
+MeshChatX use (github.com/kc1awv/rrcd): the same command names and
+meanings. Each role is in one room (`#room`) or in every room of this
+Stump (`-stump`).
+
+```
+/op <password> #bavard Ada        the admin: Ada is op in #bavard
+/op <password> -stump Ada         ... in every room of this Stump
+/deop <password> #bavard Ada
+/mod #bavard Ben                  an op: Ben is mod in #bavard (in the op's own rooms)
+/demod #bavard Ben
+/kick #bavard Cat [reason]        an op or mod: out of #bavard, not back for a minute
+/mute #bavard Cat [minutes]       an op or mod: can't write there (until /unmute, or those minutes)
+/unmute #bavard Cat
+/ban #bavard Cat                  an op: out, and not back in
+/unban #bavard Cat
+/bans [#room]                     an op or mod: who's banned or muted
+/mode #bavard +t                  an op: the topic by ops and mods only (-t: anyone)
+/roles [#room]                    anyone: who's op or mod
+/help mods                        these commands
+```
+
+- **Who does what:** the admin (the password first) does everything, on
+  anyone. An op: /mod and /demod, /kick, /mute, /ban, /mode, the topic
+  under +t, in their room (or every room, `-stump`), on mods and people
+  without a role, not on another op. A mod: /kick, /mute and the topic
+  under +t, on people without a role. A mod names no one.
+- **Held by an identity, never a nick:** an app's identity (Sideband,
+  MeshChat, NomadNet, MeshChatX, a FireFly after /auth: the same on LoRa
+  and on the web), or a registered profile (logged in on the web). Name
+  someone by nick, or by the start of their hash when two share a nick.
+  A guest can be kicked, muted and banned (until they come back under
+  another name, in another browser) but never made op or mod.
+- **People on other Stumps** (`zoe@aleph`) can be muted or banned here:
+  their lines don't show here. They can't be kicked (they're not here).
+- **A total ban:** banned in #main or with `-stump` (#main is the way in),
+  they're out of this Stump's chat altogether: no room, nothing to read,
+  no line, no private message, not listed; only /help answers. On the
+  mesh they're told once every 10 minutes at most (airtime), and nothing
+  of the rooms is sent to them; a NomadNet user gets nothing from the hub.
+  No one is kicked out of #main (/mute or a total ban instead).
+- **/names** marks ops `@Ada` and mods `%Ben`. Every action is said in its
+  room (`⊖ Cat ⟵ Ben: reason`, `⊘`, `⧗`, `@`, `%`).
+- **The password stays private**, as for /setchan: answered only to
+  whoever typed it, not posted, not shown to plugins, not logged; wrong
+  ones count toward the lockout. "/kick Cat", a room forgotten, is not
+  taken as a wrong password. A ban never locks the admin out.
+- **Kept** across a restart (mods.json, on the card if there is one).
+- Not shared across a chain: each Stump's own (`-chain` is pinned).
 
 ## Part 4 — BarKeep, the librarian (`/chat` — separate from RRC)
 

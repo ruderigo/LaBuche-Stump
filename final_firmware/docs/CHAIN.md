@@ -31,8 +31,14 @@ rest reach the LoRa mesh through the chain.
   from their people show as `<nick@thatstump>`, and people on different
   Stumps can DM each other (`/msg rod@LaBuche ...`). `#lora-mesh` is
   for LoRa phones and handhelds; the Stumps share it too (lines from
-  another Stump's `#lora-mesh` show there as `<nick@thatstump>`), over
-  the radio when the Stump has one online, even with Wi-Fi there.
+  another Stump's `#lora-mesh` show there as `<nick@thatstump>`):
+  over the chain's Wi-Fi to the Stumps of the chain (a Stump with no
+  Heltec gets every line), over the radio only to Stumps the chain
+  doesn't reach -- once for all of them when there are several (a signed
+  broadcast, since 1.0.0-beta.58). A route over the chain's Wi-Fi isn't
+  replaced by a shorter one over LoRa while it's alive. With no radio on
+  any Stump of the chain, `#lora-mesh` says "No LoRa on mesh" and lets
+  no one in from the chat.
   `#wifi-mesh` always goes over Wi-Fi; `#main` stays on its Stump.
 - **The chain secret** keeps the chain to Stumps (and PCs) that know it.
   Each one says hello to the Stump above it with a code made from the
@@ -73,7 +79,8 @@ chain?":
   suggests.
 - **Every other Stump:** the Wi-Fi name of the Stump it joins (the
   wizard lists the networks in range: pick it by number), its own
-  number (5, 6, 7… different on each), and the same chain secret. Then
+  number (2 to 254, different on each: the first Stump is usually 4, so
+  5, 6, 7…), and the same chain secret. Then
   say whether it has its own Heltec. Without one, it reaches the LoRa
   mesh through the chain.
 
@@ -139,6 +146,21 @@ address there (`192.168.0.161`, say) instead of joining its Wi-Fi, and
 keeps its internet. Only with a secret, since anyone on that network
 could reach it; `CHAIN_LAN = False` turns it off. `GET /chain.json`
 shows the address as `lan_ip`.
+
+**A board Stump on the shared network too (1.0.0-beta.57).** A CAM or a
+WROVER can join the chain the same way: it stays on `WIFI_SSID` (its
+home address, the clock, internet) and links to the first Stump's
+address there, `CHAIN_PARENT_IP = "192.168.0.173"`, instead of joining
+the hotspot of the Stump before it. Its own hotspot (192.168.<its
+number>.1) still serves its visitors, its Heltec and any Stump below it.
+If the router gives the first Stump another address, the board finds it
+again on that network (discovery's question, port 4244: the first Stump
+of the same chain taking links there) and moves its uplink; it never
+leaves the network to scan for hotspots. The Provisioner asks: chain >
+"Joins another Stump's Wi-Fi" > "Over the Wi-Fi it joins". Over the home
+Wi-Fi a Stump links to the first Stump only (the one that takes links
+there), and both need the chain secret. `GET /chain.json` says
+`"over_lan": true` in its `uplink`.
 
 ## Who's who on the chain
 

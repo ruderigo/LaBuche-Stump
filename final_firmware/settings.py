@@ -28,7 +28,7 @@ WEIGHT_MAX = 99
 
 # Applied to the running Stump at once; the others need a restart.
 LIVE = ("CREDITS_ENABLED", "CREDIT_WEIGHTS", "AUTH_MODE", "FEATURES", "LIBRARIAN", "PC_STORAGE_MB",
-        "PC_KEEP_AWAKE")
+        "PC_KEEP_AWAKE", "REANNOUNCE_INTERVAL", "LXMF_STAMPS", "DEFAULT_LANG")
 
 # A computer's "card": the sd/ folder, PC_STORAGE_MB in size (never more
 # than the disk has free). Uploads fill it to fserv.MAX_SD_RATIO, then the
@@ -120,6 +120,20 @@ def current():
             "MESH_GREETING": g("MESH_GREETING", "") or "", "CREDITS_ENABLED": bool(credits),
             "CREDIT_WEIGHTS": weights, "AUTH_MODE": mode if mode in MODES else "open", "FEATURES": feats,
             "LIBRARIAN": librarian_on()}
+    import i18n
+    out["DEFAULT_LANG"] = i18n.DEFAULT_LANG        # the one in use (1.0.0-beta.67)
+    try:
+        import announcer
+        out["REANNOUNCE_INTERVAL"] = announcer.every()
+    except ImportError:
+        out["REANNOUNCE_INTERVAL"] = int(g("REANNOUNCE_INTERVAL", 120))
+    try:
+        from urns import lxmf
+        out["LXMF_STAMPS"] = bool(lxmf.STAMPS[0])
+    except ImportError:
+        out["LXMF_STAMPS"] = bool(g("LXMF_STAMPS", False))
+    if on_computer():
+        out["LOCAL_DISCOVERY"] = bool(g("LOCAL_DISCOVERY", True))
     out.update(_storage_now())          # (no {**d} on the board's MicroPython)
     return out
 
@@ -172,6 +186,11 @@ def parse_form(fields):
     if len(greeting) > GREETING_MAX:
         return None, "greeting"
     out["MESH_GREETING"] = greeting
+    if "default_lang" in fields:
+        import i18n
+        if fields["default_lang"] not in i18n.LANGUAGES:
+            return None, "default_lang"
+        out["DEFAULT_LANG"] = fields["default_lang"]
     eco = fields.get("economy")
     if eco == "free":
         out["CREDITS_ENABLED"] = False
@@ -209,8 +228,20 @@ def parse_form(fields):
         if mb < STORAGE_MIN_MB or mb > st["max_mb"]:
             return None, "storage_mb"
         out["PC_STORAGE_MB"] = mb
+    if "announce_min" in fields:
+        # Minutes in the form, seconds in config.py (announcer.py's bounds).
+        try:
+            mins = int(str(fields.get("announce_min")).strip())
+        except ValueError:
+            return None, "announce_min"
+        if mins < 1 or mins > 1440:
+            return None, "announce_min"
+        out["REANNOUNCE_INTERVAL"] = mins * 60
+        out["LXMF_STAMPS"] = bool(fields.get("lxmf_stamps"))     # (a box in the same group)
     if fields.get("computer") and on_computer():          # (the This computer group was on the form)
         out["PC_KEEP_AWAKE"] = bool(fields.get("keep_awake"))
+        if fields.get("ld_shown"):                     # (the box was on the form)
+            out["LOCAL_DISCOVERY"] = bool(fields.get("local_discovery"))
     return out, None
 
 
@@ -327,6 +358,22 @@ def apply(changes):
         # with the Stump.
         if ("chat" in before["FEATURES"]) != ("chat" in changed["FEATURES"]):
             later.append("FEATURES")
+    if "REANNOUNCE_INTERVAL" in changed:
+        try:
+            import announcer
+            announcer.set_every(changed["REANNOUNCE_INTERVAL"])
+        except ImportError:
+            later.append("REANNOUNCE_INTERVAL")
+    if "LXMF_STAMPS" in changed:
+        try:
+            from urns import lxmf
+            lxmf.STAMPS[0] = bool(changed["LXMF_STAMPS"])
+        except ImportError:
+            later.append("LXMF_STAMPS")
+    if "DEFAULT_LANG" in changed:
+        import i18n
+        if changed["DEFAULT_LANG"] in i18n.LANGUAGES:
+            i18n.DEFAULT_LANG = changed["DEFAULT_LANG"]
     if "PC_KEEP_AWAKE" in changed:
         try:
             import stump_host

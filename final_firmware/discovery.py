@@ -263,6 +263,16 @@ def caps():
         out["rh"] = st != "none"          # it has a radio, online or not (1.0.0-beta.38)
     except Exception:
         out["rad"] = False
+    out["lb"] = 1                         # takes #lora-mesh broadcasts (rrc_mesh, 1.0.0-beta.58)
+    out["rs"] = 1                         # rooms with a scope (rooms.py, 1.0.0-beta.62)
+    out["np"] = 1                         # takes a long names list in parts, "[NAMES 1/2] ..." (rrc_mesh, 1.0.0-beta.70)
+    try:
+        import chain
+        cid = chain.chain_id() if chain.settings() else None
+        if cid:
+            out["ch"] = cid               # which chain (its /chain.json id, no secret): shared rooms from the first beacon (1.0.0-beta.63)
+    except Exception:
+        pass
     try:
         import fserv
         if fserv.sd_ok:
@@ -327,6 +337,20 @@ _known = {}
 KNOWN_MAX = 64
 
 
+def same_place(a, b):
+    """The same address on a home network in both lists: one device (a
+    Stump's own Wi-Fi, 192.168.<n>.1, doesn't count: every first Stump
+    has 192.168.4.1)."""
+    def homes(urls):
+        out = set()
+        for u in urls or []:
+            h = str(u).split("//")[-1].split("/")[0].split(":")[0]
+            if h and not (h.startswith("192.168.") and h.endswith(".1")):
+                out.add(h)
+        return out
+    return bool(homes(a) & homes(b))
+
+
 def heard(lxmf_hex, name, http, c=None):
     if not lxmf_hex:
         return
@@ -383,6 +407,8 @@ def chain_stumps():
                     "has_radio": bool(c.get("rh") or c.get("rad")),
                     "storage": {"kind": str(s[0])[:8], "free_mb": max(0, _int(s[1], 0))} if s else None,
                     "plugins": [str(p)[:24] for p in pl][:8],
+                    # its chain id (beacon "ch", 1.0.0-beta.63), None if in none or older
+                    "chain": str(c.get("ch"))[:16] if c.get("ch") else None,
                     "heard_s": int(now - v["at"])})
     return out
 

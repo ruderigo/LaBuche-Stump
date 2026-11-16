@@ -3,7 +3,7 @@
 One page. Read it before writing any client code, especially before
 you hit `AUTH-CHALLENGE` cold and start reverse-engineering source.
 
-**Source and released builds**: https://github.com/ruderigo/LaBuche-Stump (stable; beta testing: https://github.com/ruderigo/SandBox_Stump_On)
+**Source and released builds**: https://github.com/ruderigo/SandBox_Stump_On (earlier releases, up to 1.0.0-beta.48: https://github.com/ruderigo/LaBuche-Stump)
 — this is the reference point for what's actually current. If something
 you're looking at (a forwarded zip, an older doc, a snippet someone
 pasted into chat) disagrees with what's there, the repo wins.
@@ -31,6 +31,12 @@ since 1.0.0-beta.4:
   computer with its own Heltec: people on LoRa are always in; on the
   web, the computer's owner and whom they invite (`/lora invite <nick>`).
   Others then get `⊘ #lora-mesh LoRa — …` (`/rooms` marks it `[LoRa]`).
+- **No LoRa on mesh** (since 1.0.0-beta.58): with no radio on the Stump
+  nor along its chain, `#lora-mesh` refuses everyone from the chat (web,
+  FireFly on Wi-Fi): `⊘ #lora-mesh no-lora — No LoRa on mesh: …`, and
+  its topic starts with `⊘`. Read `/hw.json` `lora.state` (`none`) for a
+  light. An LXMF app reaching the Stump over the local network lands in
+  `#main` instead.
 - `/rrc/poll` carries `hw` (the radio's state for a status light, see
   below); `GET /hw.json` gives the radios in full (`kind`: `usb`,
   `ble` or `wifi`); `/node.json` has `radio` (frequency, bandwidth, SF,
@@ -395,7 +401,55 @@ A node answers on two IPs with different guarantees:
   or the router reboots, unless the router reserves it.
 
 Over LoRa there are no IPs: the node is its LXMF `lxmf.delivery`
-address, taken from its announces.
+address, taken from its announces -- or, without waiting for one, from
+**`/address`** (since 1.0.0-beta.51, a card on the home page): a QR
+code, the plain address to copy, and its short form (the first 8 hex
+characters, to recognise it in a list). An app on the Stump's Wi-Fi can
+also take the address from `/node.json` below.
+
+Since 1.0.0-beta.52 the QR code (and the page's *Open in FireFly*, the
+same link) holds a link, so an app knows at once it's a Stump, with no
+beacon to wait for:
+
+```
+lxmf://<address>?stump=<name>&key=<public key>
+```
+
+- `<address>`: the 32 lowercase hex characters of its `lxmf.delivery`
+  destination.
+- `stump=`: its name, percent-encoded as UTF-8 (`B%C3%BBche%203`). Its
+  presence says it's a Stump; the name is what it calls itself (the
+  beacon, signed, has the last word).
+- `key=`: its identity's public key, 64 bytes (the X25519 key, then the
+  Ed25519 key, as in a Reticulum announce), base64url with no padding:
+  86 characters.
+
+**Check the key before trusting the link** (anyone can print a QR code):
+`identity_hash = SHA-256(key)[:16]`, then `SHA-256(SHA-256("lxmf.delivery")[:10]
++ identity_hash)[:16]` must equal the address. If it does, you can
+reach the Stump with that key at once, before any announce arrives. If
+it doesn't, drop the link. A link without `stump=` is someone else's to
+define; one without `key=` is just an address to wait for. The link is
+about 145 characters (a version 8 QR code at error correction M for a
+name of up to 15 plain letters; longer or accented names, version 9 to
+12). A Stump that hasn't got its key yet shows the plain address.
+
+Since 1.0.0-beta.53 the page has a second code, behind a *FireFly* /
+*Columba* switch, for apps that don't know Stumps: Columba's contact
+format, the same address and key in lowercase hex.
+
+```
+lxma://<address>:<public key, 128 hex characters>
+```
+
+An app that wants to file the Stump as a Stump reads the first; one
+that only wants a contact can read either. Sideband takes the pasted
+address (it has no contact QR code); MeshChat learns it from its
+announce.
+
+The node announces every
+`REANNOUNCE_INTERVAL` seconds (2 minutes by default, set in `/admin`)
+and on demand from `/admin`'s *Announce now*.
 
 **`GET /node.json`** — who the node is, without joining anything
 (polling `/rrc/poll` puts you in the chat, and others see you arrive).
@@ -424,6 +478,47 @@ file sharing, about. The addresses of one that's off answer
 a 404 there as "this node doesn't do that", not as an error. With chat
 off, the node also stops bridging chat over the mesh — LXMF messages to
 it aren't answered — though its `stump.node` beacon still announces.
+
+## Saying you're a Stump app (since 1.0.0-beta.53)
+
+A Stump rewords nothing by default. A pack can reword what it sends to
+people on plain LXMF apps (Sideband, Columba...), the *simple* pack for
+one, so it needs to know who reads the Stump's own lines. It knows an
+app is a Stump app when:
+
+- its user's identity has done `/auth` (or `/hello`, built on it), once,
+  on any Stump: remembered from then on (`stump_apps.json`), over Wi-Fi
+  and LoRa alike;
+- or its LXMF announce says so, from the very first message: a **fourth
+  item** in the announce's app data, a string starting with `stump`:
+
+```
+[display_name, stamp_cost, supported_functionality, "stump:firefly/0.6"]
+```
+
+Upstream LXMF reads only the first three items (the name, the stamp
+cost, compression), so other apps ignore the fourth. Send it on every
+announce. A Stump app is never reworded or given a plain-app tip, and
+packs never touch what goes from one Stump to another.
+
+## Stamps (since 1.0.0-beta.53, opt-in)
+
+LXMF lets a recipient require a *stamp* on every message sent to it
+(upstream `LXStamper`: proof of work over a 768 KB block made from the
+message id, "cost" n leading zero bits), or a *ticket* it handed out
+(`FIELD_TICKET`, `[expires, 16 bytes]`; the stamp is then
+`SHA-256(ticket + message id)[:16]`). Sideband requires stamps only
+if its user turns that on, and gives tickets to contacts marked
+trusted.
+
+The Stump does nothing about stamps unless its admin ticks *LXMF
+stamps* (`/admin` → Stump settings → Announcing, `LXMF_STAMPS`).
+Then it reads each announce's stamp cost, keeps the tickets it's given
+(across restarts, until they expire) and stamps its replies with them;
+without a ticket, a computer Stump makes the stamp by proof of work (up
+to cost 20, a second at 8, minutes at 16), a board can't and sends the
+message without one. The Stump itself never requires stamps: send it
+messages as usual. Its announce says cost `None`.
 
 ## HTTPS
 
@@ -686,6 +781,7 @@ then ` — ` and a sentence for people:
 | `= #lora-mesh — …` | you're already in #lora-mesh (reply to `/join`, `/part`) |
 | `? /frob — …` | no such command |
 | `⊘ #vip minted — …` | that room's tier (`minted` or `hybrid`) refused you |
+| `⊘ #lora-mesh no-lora — …` | No LoRa on mesh: no radio on this Stump nor along its chain (`/hw.json` `lora.state` `none`), so `#lora-mesh` lets no one in from the chat -- a `/join`, or a line there (not posted). The poll moves you to `#main`; the room's topic says so. It opens again as soon as a Stump of the chain has a radio (since 1.0.0-beta.58) |
 | `⧗ — …` | slow down: lines too fast (3 at once, then one every 2 s, for anything others see), too many voice notes, or too many wrong passwords. The line wasn't sent: offer to resend it |
 
 Inside a DM, `♪ 5.0 s` is a voice note and its length: `[DM] <bob>: ♪ 5.0 s`.

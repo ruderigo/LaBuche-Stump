@@ -1,0 +1,57 @@
+{
+  "plugin": "nomadnet",
+  "title": "NomadNet (the Stump as a Nomad Network node and RRC hub)",
+  "version": "1.2",
+  "plugin_api": 3,
+  "summary": "NomadNet and MeshChat browse the Stump like any Nomad Network node, over Wi-Fi or LoRa, and NomadNet's chat joins its rooms live (the Stump is an RRC hub). The other way too: people on the Stump browse the NomadNet nodes it hears, and the admin can bridge other communities' hubs into rooms here. People heard by their LXMF announce are listed. Writing takes an identity the app proves.",
+  "modifies_core_files": false,
+  "binds_ports": false,
+  "starts_tasks": false,
+  "hooks": [
+    "node nomadnetwork.node: /page/index.mu rooms.mu room.mu say.mu board.mu notice.mu files.mu",
+    "node rrc.hub: RRC sessions (HELLO, JOIN, MSG, ACTION, PART, PING; /list, /who)",
+    "every 1 s: the rooms' new lines and DMs out to each RRC session",
+    "every NOMADNET_ANNOUNCE_MIN minutes (30): announces the node and the hub, with the Stump's name",
+    "page /p/nomadnet/ (home card): both addresses",
+    "on_announce nomadnetwork.node: the nodes heard",
+    "connect: links to other nodes (pages) and hubs (rrc.hub)",
+    "admin panel: NomadNet hubs joined",
+    "pages /p/nomadnet/nodes, /p/nomadnet/view, /p/nomadnet/hubs"
+  ],
+  "runtime_storage": {
+    "path": "/sd/plugins/nomadnet/hubs.json",
+    "note": "The hubs the admin joined. Without an SD card they last until the next restart."
+  },
+  "wizard": {
+    "note": "Everything has a working default.",
+    "prompts": [
+      {
+        "key": "NOMADNET_ANNOUNCE_MIN",
+        "prompt": "Minutes between NomadNet announces (5 or more)",
+        "type": "int",
+        "default": 30,
+        "advanced": true,
+        "writes_to": "config.py"
+      }
+    ]
+  },
+  "files": [
+    "nomadnet/__init__.py",
+    "nomadnet/install.py",
+    "nomadnet/strings.py",
+    "nomadnet/hub.py",
+    "nomadnet/cbor.py",
+    "nomadnet/browse.py",
+    "nomadnet/hubs.py",
+    "nomadnet/plugin.json"
+  ],
+  "hashes": {
+    "nomadnet/__init__.py": "2d75e659e253ac99",
+    "nomadnet/install.py": "87ebfaab76845f17",
+    "nomadnet/strings.py": "a1d282c91aa3f278",
+    "nomadnet/hub.py": "e2e7e298f6b7a925",
+    "nomadnet/cbor.py": "e1ebc15689dfb4cc",
+    "nomadnet/browse.py": "95419dbebae9a239",
+    "nomadnet/hubs.py": "55f5b934c532cc3e"
+  }
+}

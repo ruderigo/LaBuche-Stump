@@ -1,4 +1,5 @@
-import sys, json, re, hashlib, shutil, zipfile, builtins
+import os
+import sys, json, re, hashlib, shutil, zipfile, builtins, subprocess
 from pathlib import Path
 import tempfile
 W = Path(__file__).resolve().parent.parent
@@ -12,7 +13,7 @@ def check(n, c, i=''):
 files = P.manifest_candidates(fw)
 check('manifest keeps plugin.json', 'fservbot/plugin.json' in files and 'stumpid/plugin.json' in files)
 check('manifest drops plugin files', not any(f.startswith(('fservbot/', 'stumpid/')) and not f.endswith('plugin.json') for f in files))
-check('api', P.firmware_plugin_api(fw) == 1)
+check('api', P.firmware_plugin_api(fw) == 4)
 check('the firmware zip is named with its release', re.match(r'^Stump-1\.0\.0-beta\.\d+\.zip$', P.firmware_zip_name(fw)) is not None
       and P._is_old_firmware_zip('Stump_Beta_A.zip', P.firmware_zip_name(fw)) and not P._is_old_firmware_zip(P.firmware_zip_name(fw), P.firmware_zip_name(fw)), P.firmware_zip_name(fw))
 check('core manifest current', P._check_local_files_current(fw.resolve()) == [], P._check_local_files_current(fw.resolve()))
@@ -60,12 +61,24 @@ f = t['dir'] / 'tavern/install.py'; f.write_text(f.read_text() + '\nimport time\
 r, w = P.check_pack(t, 1)
 check('tamper + lint noticed', any('changed since' in x for x in w) and any('time.sleep' in x for x in w), w)
 P.describe_pack(t, 1)
+# The lint: asyncio's sleep_ms yields, time's doesn't (#53).
+_ld = Path(tempfile.mkdtemp()) / "lintme"; _ld.mkdir()
+def _lint(src):
+    (_ld / "install.py").write_text(src)
+    return [w for _, _, w in P.lint_plugin(_ld)]
+check("lint: await asyncio.sleep_ms() is fine", _lint("async def f():\n    await asyncio.sleep_ms(50)\n") == [])
+check("lint: uasyncio.sleep_ms() and an awaited sleep_ms() are fine",
+      _lint("async def f():\n    await uasyncio.sleep_ms(5)\n    await sleep_ms(5)\n") == [])
+check("lint: time.sleep_ms() is still flagged", any("sleep_ms" in w for w in _lint("import time\ntime.sleep_ms(50)\n")))
+check("lint: a bare sleep_ms() not awaited is still flagged", any("sleep_ms" in w for w in _lint("sleep_ms(50)\n")))
 # fake mpremote for install + upload
 calls = []
 BOARD_CONFIG = ['CONFIG:1 TRACES:1']
+MACHINE = ['ESP32S3 module with Octal-SPIRAM with ESP32S3']
 def fake_run(cmd, timeout=None, **kw):
     calls.append(cmd)
     if 'exec' in cmd and any('SHA:' in str(c) for c in cmd): return True, 'SHA:none'
+    if 'exec' in cmd and any("'MACHINE:'" in str(c) for c in cmd): return True, 'MACHINE:' + MACHINE[0]
     if 'exec' in cmd and any('TRACES' in str(c) for c in cmd): return True, BOARD_CONFIG[0]
     if 'exec' in cmd and any("'DIRS:'" in str(c) for c in cmd): return True, 'DIRS:flasher,rnfs,notes.txt'
     if cmd[-2:] == ['cat', ':themes.json']: return True, '{"old": {"label": "Old", "colors": {"--bg": "#000"}}}'
@@ -77,6 +90,10 @@ def fake_run(cmd, timeout=None, **kw):
         return True, repr(sizes)
     return True, ''
 P.run = fake_run
+# No downloads in tests: the Provisioner's own mpy-cross install is
+# stood in for (asked for once, here: no mpy-cross on the test machine).
+ENSURED = []
+P.ensure_mpy_cross = lambda: ENSURED.append(1) or None
 pushed_theme = {}
 orig = P._merge_board_themes
 def spy(port, themes):
@@ -121,6 +138,25 @@ calls.clear(); BOARD_CONFIG[0] = 'CONFIG:1 TRACES:1'; sys.argv.append('--replace
 P.upload_stump_app('/dev/fake')
 check('--replace-config replaces it', ':config.py' in [c[-1] for c in calls if 'cp' in c])
 sys.argv.remove('--replace-config')
+# A WROVER board (1.0.0-beta.56): the voice engines go on its SD card,
+# not in its 2 MB of flash; a CAM keeps them in flash.
+cam_dests = [c[-1] for c in calls if 'cp' in c]
+check('a CAM: voice engines in flash', ':web/opus.wasm' in cam_dests and ':/sd/web/opus.wasm' not in cam_dests, cam_dests[-6:])
+calls.clear(); MACHINE[0] = 'Generic ESP32 module with SPIRAM with ESP32'
+P.upload_stump_app('/dev/fake')
+w_dests = [c[-1] for c in calls if 'cp' in c]
+check('a WROVER: voice engines on its SD card, not in flash',
+      ':/sd/web/opus.wasm' in w_dests and ':/sd/web/codec2.wasm' in w_dests
+      and ':web/opus.wasm' not in w_dests and ':web/opus.js' in w_dests, [d for d in w_dests if 'web' in d])
+MACHINE[0] = 'ESP32S3 module with Octal-SPIRAM with ESP32S3'
+check('no mpy-cross here: the Provisioner goes to install its own (not left to memory)', ENSURED, ENSURED)
+check('chip from esptool: an S3, an original ESP32',
+      P.chip_from_esptool('Detecting chip type... ESP32-S3') == 'esp32s3'
+      and P.chip_from_esptool('Chip type:          ESP32-D0WD-V3 (revision v3.1)') == 'esp32'
+      and P.chip_from_esptool('Chip is ESP32-D0WDQ6 (revision v1.0)') == 'esp32' and P.chip_from_esptool('nothing') is None)
+check('each chip its image and offset (WROVER: generic SPIRAM build at 0x1000)',
+      P.FIRMWARE_FOR_CHIP['esp32']['offset'] == '0x1000' and 'ESP32_GENERIC-SPIRAM' in P.FIRMWARE_FOR_CHIP['esp32']['url']
+      and P.FIRMWARE_FOR_CHIP['esp32s3']['offset'] == '0x0' and 'SPIRAM_OCT' in P.FIRMWARE_FOR_CHIP['esp32s3']['url'])
 # --skip-tools still brings the sections' READMEs up to date (sections on the card only)
 calls.clear()
 P.refresh_tool_readmes('/dev/fake')
@@ -242,33 +278,50 @@ def fake_input(prompt=""):
 builtins.input = fake_input
 saved = {n: getattr(P, n) for n in ("check_tools", "resolve_path", "choose_board", "config_wizard",
                                     "flash_cam_micropython", "upload_stump_app", "push_config_to_board",
-                                    "install_packs", "run", "get_stump_ip", "diagnostics", "keep_awake")}
+                                    "install_packs", "run", "get_stump_ip", "diagnostics", "keep_awake",
+                                    "pick_board_firmware", "network_check", "board_image")}
+P.board_image = lambda port: None                        # a board without the image
+P.run = lambda *a, **k: (True, "")
+P.network_check = lambda port, prof, addrs=None, **k: calls.append("reach") or (True, "its page answers", "http://192.168.0.161/")
+P.pick_board_firmware = lambda port, path=None: calls.append("image") or ("esp32", fw / "main.py")
+_cfg_dir = P.CONFIG_OUT_DIR
+P.CONFIG_OUT_DIR = Path(tempfile.mkdtemp()) / "profiles"        # no saved settings
 P.check_tools = lambda: True
 P.resolve_path = lambda *a, **k: fw
 P.choose_board = lambda role=None: "/dev/fake-cam"
 def fake_wizard(role):
     calls.append("wizard"); return {"node_name": "t", "wifi_ssid": "", "packs": []}, None
 P.config_wizard = fake_wizard
-def flash(port): phase[0] = "auto"; calls.append("flash"); return True, port
+def flash(port, image=None, chip=None, erase=True): phase[0] = "auto"; calls.append("flash"); return True, port
 P.flash_cam_micropython = flash
 P.upload_stump_app = lambda port, app_dir=None: calls.append("upload") or True
 P.push_config_to_board = lambda port, role, prof: calls.append("push") or True
 P.install_packs = lambda *a: True
-P.run = lambda *a, **k: None
+P.run = lambda *a, **k: (True, "")
 P.get_stump_ip = lambda port: {"sta": "192.168.0.161", "ap": "192.168.4.1"}
-P.diagnostics = lambda port, role=None, interactive=True: calls.append("diag") or {"serial": True}
+P.diagnostics = lambda port, role=None, interactive=True, final=True: calls.append("diag") or {"serial": True}
 P.keep_awake = lambda: True
 real_sleep = P.time.sleep
 P.time.sleep = lambda s: None
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     P.interactive_wizard()
+out = buf.getvalue()
+calls_first = list(calls)
+# No MicroPython image found in section 3: nothing is put on a board left bare
+calls.clear(); phase[0] = ""
+P.pick_board_firmware = lambda port, path=None: calls.append("image") or ("esp32", None)
+with contextlib.redirect_stdout(io.StringIO()) as said2:
+    P.interactive_wizard()
+P.CONFIG_OUT_DIR = _cfg_dir
+check('CAM route: no image, nothing flashed, nothing installed on the bare board',
+      calls == ["image", "wizard"] and "the flash didn't work" in said2.getvalue(), (calls, said2.getvalue()[-800:]))
 P.time.sleep = real_sleep
 for n, f in saved.items():
     setattr(P, n, f)
 sys.stdout = sys.__stdout__
-out = buf.getvalue()
-check('CAM route: the questions come before anything touches the board', calls == ["wizard", "flash", "upload", "push", "diag"], calls)
+check('CAM route: the questions (the image too) come before anything touches the board',
+      calls_first == ["image", "wizard", "flash", "upload", "push", "diag", "reach"], calls_first)
 check('CAM route: nothing is asked after section 3', asked_after == [], asked_after)
 check('CAM route: it says the rest runs by itself', "run by themselves now" in out and "step away" in out, out[-1500:])
 check('CAM route: the card says who does what, and why it is slow', "Why so long" in out and "auto = it runs by itself" in out)
@@ -488,6 +541,18 @@ check('no pyserial: the Heltec and the CAM told apart by port name', "Heltec" in
       and "CAM" in guess.get("/dev/cu.usbmodem5C372383661", ""), guess)
 # remove_plugin refuses core
 check('remove refuses urns', P.remove_plugin('/dev/fake', 'urns') is False)
+# A Heltec on the router: each its own address, the first free from .222
+# (1.0.0-beta.58: always .222, three Heltecs on one router took the same).
+check('Heltec address: .222 when nothing is there',
+      P._free_heltec_ip("192.168.0.", probe=lambda ip: False, stumps=()) == "192.168.0.222")
+check('... .223 when something answers at .222',
+      P._free_heltec_ip("192.168.0.", probe=lambda ip: ip.endswith(".222"), stumps=()) == "192.168.0.223")
+check('... .224 when a Stump says its Heltec (switched off) is at .223',
+      P._free_heltec_ip("192.168.0.", probe=lambda ip: ip.endswith(".222"), stumps={"192.168.0.223"}) == "192.168.0.224")
+hw = {"http://192.168.0.173/hw.json": {"radios": [{"name": "Heltec", "where": "Wi-Fi 192.168.0.223:7633"}]}}
+check('a Stump\'s Heltec address read from its /hw.json',
+      P._stumps_heltecs("192.168.0.", find=lambda prefix, get=None: [("192.168.0.173", {})],
+                        get=lambda url, timeout=0: hw[url]) == {"192.168.0.223"})
 # --answers FILE.json (the RK3326 Provisioner): the wizards with no one at the keyboard.
 import io, contextlib, os, importlib
 P = importlib.reload(P)                  # (the stand-ins above for ask_yes_no and others, gone)
@@ -499,7 +564,7 @@ check('answers: a question is keyed by its text, to its "?", no parentheses, any
 tmp = Path(tempfile.mkdtemp())
 SECRET = "Hunter2-not-printed"
 (tmp / "a.json").write_text(json.dumps({
-    "_comment": "ignored", "Node name": "Handheld", "Is this Stump part of a chain?": "no",
+    "_comment": "ignored", "Node name": "Handheld", "Admin password (/admin)": SECRET + "-admin", "Is this Stump part of a chain?": "no",
     "The Heltec": 3, "Theme": "amb", "FSERV bot operator password": SECRET,
     "How should file sharing work?": "Free", "Identity requirement": "open", "nobody asks this": 1}))
 P.load_answers(tmp / "a.json")
@@ -553,4 +618,340 @@ check('--answers-template: the questions with their defaults', tpl.get("node nam
       and tpl.get("start this stump automatically when you log in") is True and "_about" in tpl
       and P.ANSWERS["record"] is None, sorted(tpl)[:8])
 shutil.rmtree(tmp, ignore_errors=True)
+
+# Arborist on the Tools page (since 1.0.0-beta.49): a computer Stump gets it.
+tmp = Path(tempfile.mkdtemp())
+rel = P._folder_release(P.STUMP_APP_DIR)
+check('arborist_page: none here', P.arborist_page(tmp) is None)
+(tmp / "Arborist-0.0.1-old.html").write_text("other release")
+check('arborist_page: one from another release is never used', P.arborist_page(tmp) is None)
+(tmp / "dist").mkdir()
+page = tmp / "dist" / ("Arborist-%s.html" % rel)
+page.write_text("<html>arborist</html>")
+check('arborist_page: this release, in dist/', P.arborist_page(tmp) == page)
+folder = tmp / "Stump"
+(folder / "sd" / "tools" / "arborist").mkdir(parents=True)
+(folder / "sd" / "tools" / "arborist" / "Arborist-0.0.1-old.html").write_text("old")
+real_page = P.arborist_page
+P.arborist_page = lambda here=None, fw=None: page
+with contextlib.redirect_stdout(io.StringIO()):
+    P._pc_install_tools(P.STUMP_APP_DIR, folder)
+P.arborist_page = real_page
+arb = folder / "sd" / "tools" / "arborist"
+check('computer Stump: Arborist on its Tools page, with its READMEs, the old one gone',
+      (arb / page.name).read_text() == "<html>arborist</html>" and (arb / "README.md").is_file()
+      and (arb / "README.fr.md").is_file() and not (arb / "Arborist-0.0.1-old.html").exists(),
+      sorted(x.name for x in arb.iterdir()))
+check('the Tools page READMEs include Arborist\'s (kept up to date on a card)',
+      any(sec == "arborist" for _, sec in P._tool_readmes(P.Path(P.__file__).resolve().parent)))
+# Updating a computer Stump offers the packs it doesn't have yet (an
+# update used to keep the installed ones only: a new pack never reached
+# a Stump set up before it existed). And --install-pack takes its folder.
+upd = P.Path(tempfile.mkdtemp(prefix="stump-upd-"))
+with contextlib.redirect_stdout(io.StringIO()):
+    P._pc_copy_firmware(P.STUMP_APP_DIR, upd)
+shutil.copy(P.Path(P.__file__).resolve().parent / "tests" / "config.py", upd / "config.py")
+saved = (P._pc_ensure_venv, P._pc_configure_existing, P._pc_install_tools, P.ask_yes_no)
+asked = []
+P._pc_ensure_venv = lambda f: sys.executable
+P._pc_configure_existing = lambda r, f: False
+P._pc_install_tools = lambda fw, f: None
+P.ask_yes_no = lambda q, d=False: (asked.append(q), "nomadnet" in q)[1]
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    P.setup_pc(folder=str(upd))
+check('a --pc update offers each pack the Stump lacks; installs the ones said yes to',
+      any("Install nomadnet?" in q for q in asked) and any("Install simple?" in q for q in asked)
+      and (upd / "nomadnet" / "install.py").is_file() and not (upd / "simple").exists(),
+      asked)
+asked.clear()
+with contextlib.redirect_stdout(io.StringIO()):
+    P.setup_pc(folder=str(upd))
+check('... and next time, nomadnet is kept up to date, not offered again',
+      not any("Install nomadnet?" in q for q in asked) and any("Install simple?" in q for q in asked), asked)
+P._pc_ensure_venv, P._pc_configure_existing, P._pc_install_tools, P.ask_yes_no = saved
+# An update removes the files an earlier release put there and this one
+# no longer has (1.0.0-beta.74): flasher_ui.py, retired in beta.41, was
+# still on a computer Stump updated through beta.73. Never its settings,
+# data, identity, nor a pack's files.
+shipped = set(P._board_files(P.STUMP_APP_DIR))
+check('retired files: none of them shipped by this release', not (set(P.RETIRED_FILES) & shipped),
+      set(P.RETIRED_FILES) & shipped)
+ret = P.retired_files(P.STUMP_APP_DIR)
+check('... a retired module, as its source and its compiled copy', "flasher_ui.py" in ret and "flasher_ui.mpy" in ret, ret)
+for rel, data in (("flasher_ui.py", "old"), ("lib/ed25519_fast_xtensawin.mpy", "old"), ("rooms.json", "{}"),
+                  ("rns/identity", "its identity"), ("meter/install.py", "def setup(s):\n    pass\n"), ("meter/old.py", "a pack's"),
+                  ("fservbot/gone.py", "old")):
+    (upd / rel).parent.mkdir(parents=True, exist_ok=True)
+    (upd / rel).write_text(data)
+cfg_before = (upd / "config.py").read_text()
+saved_ret = P.RETIRED_FILES
+P.RETIRED_FILES = saved_ret + ("meter/old.py", "fservbot/gone.py", "olddir/gone.py")
+(upd / "olddir").mkdir(); (upd / "olddir" / "gone.py").write_text("old")
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    gone = P._pc_remove_retired(P.STUMP_APP_DIR, upd)
+check('a --pc update: the files the release no longer has go, and are named',
+      sorted(gone) == ["flasher_ui.py", "fservbot/gone.py", "lib/ed25519_fast_xtensawin.mpy", "olddir/gone.py"]
+      and "flasher_ui.py" in out.getvalue(), (gone, out.getvalue()))
+check('... a folder left empty goes too; one with anything else in it stays', not (upd / "olddir").exists() and (upd / "fservbot").is_dir())
+check('... its settings, data, identity and a pack\'s own file stay',
+      (upd / "config.py").read_text() == cfg_before and (upd / "rooms.json").is_file()
+      and (upd / "rns" / "identity").read_text() == "its identity" and (upd / "meter" / "old.py").read_text() == "a pack's")
+with contextlib.redirect_stdout(io.StringIO()):
+    check('... the next update: nothing left to remove', P._pc_remove_retired(P.STUMP_APP_DIR, upd) == [])
+# On a board: the same, in one call (the code run here as the board would).
+sent = []
+real_run = P.run
+board = Path(tempfile.mkdtemp(prefix="board-"))
+for rel in ("flasher_ui.mpy", "meter/install.mpy", "meter/old.py", "fservbot/install.mpy", "fservbot/gone.py", "config.py"):
+    (board / rel).parent.mkdir(parents=True, exist_ok=True)
+    (board / rel).write_text("x")
+def _on_board(cmd, timeout=None):
+    sent.append(cmd)
+    here = os.getcwd(); os.chdir(board)
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            exec(cmd[-1], {})
+    finally:
+        os.chdir(here)
+    return True, buf.getvalue()
+P.run = _on_board
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    n = P._remove_retired_on_board("/dev/ttyUSB0", P.STUMP_APP_DIR)
+P.run = real_run
+check('a board update: the same files go, in one call', n == 2 and len(sent) == 1 and not (board / "flasher_ui.mpy").exists()
+      and not (board / "fservbot" / "gone.py").exists(), (n, sent[-1][:4], sorted(str(p.relative_to(board)) for p in board.rglob("*"))))
+check('... a pack\'s own file and its settings stay', (board / "meter" / "old.py").exists() and (board / "config.py").exists())
+P.RETIRED_FILES = saved_ret
+shutil.rmtree(board, ignore_errors=True)
+# scripts/update_manifest.py: a file that leaves the firmware is listed
+# as retired; one that comes back isn't.
+mt = Path(tempfile.mkdtemp(prefix="manifest-"))
+shutil.copy(W / "provisioner.py", mt / "provisioner.py")
+shutil.copytree(W / "final_firmware", mt / "final_firmware", ignore=shutil.ignore_patterns("__pycache__"))
+(mt / "scripts").mkdir(); shutil.copy(W / "scripts" / "update_manifest.py", mt / "scripts" / "update_manifest.py")
+(mt / "final_firmware" / "qr.py").unlink()
+r = subprocess.run([sys.executable, str(mt / "scripts" / "update_manifest.py")], capture_output=True, text=True)
+src = (mt / "provisioner.py").read_text()
+blk = re.search(r"RETIRED_FILES = \((.*?)\n\)", src, re.S).group(1)
+check('update_manifest: a file that left the firmware becomes retired, and is said',
+      '"qr.py"' in blk and '"flasher_ui.py"' in blk and '"qr.py":' not in src and "retired: qr.py" in r.stdout, r.stdout + r.stderr)
+shutil.copy(W / "final_firmware" / "qr.py", mt / "final_firmware" / "qr.py")
+r = subprocess.run([sys.executable, str(mt / "scripts" / "update_manifest.py")], capture_output=True, text=True)
+blk = re.search(r"RETIRED_FILES = \((.*?)\n\)", (mt / "provisioner.py").read_text(), re.S).group(1)
+check('... and back in the firmware: not retired any more', '"qr.py"' not in blk and '"flasher_ui.py"' in blk, r.stdout + r.stderr)
+shutil.rmtree(mt, ignore_errors=True)
+shutil.rmtree(upd, ignore_errors=True)
+shutil.rmtree(tmp, ignore_errors=True)
+# The board step, a Stump board on a USB bridge (the WROVER: one USB port,
+# a CH340): the chip is asked, not the USB ids, and a WROVER goes through
+_sv = (P.scan_boards, P.detect_chip, P.ask_yes_no)
+P.scan_boards = lambda: [{"device": "/dev/cu.usbserial-1120", "description": "USB Serial",
+                          "guess": P._guess_board(None, None, "/dev/cu.usbserial-1120", "")}]
+asked = []
+P.ask_yes_no = lambda q, d=False: asked.append(q) or False
+for chip, want in (("esp32", "/dev/cu.usbserial-1120"), ("esp32s3", None), (None, "/dev/cu.usbserial-1120")):
+    P.detect_chip = lambda port, c=chip: c
+    answers("1")
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        got = P.choose_board("cam")
+    check('board step, a bridge port, the chip says %s: %s' % (chip, want), got == want
+          and "doesn't look like a CAM" not in said.getvalue()
+          and (chip != "esp32" or "WROVER" in said.getvalue())
+          and (chip != "esp32s3" or "Heltec" in said.getvalue()), said.getvalue()[-400:])
+check('... only the S3 behind a bridge asks before going on', len(asked) == 1, asked)
+check('a CH340 is a WROVER or a Heltec', "WROVER" in P.KNOWN_BOARDS[("1a86", "7523")]
+      and "Heltec" in P.KNOWN_BOARDS[("1a86", "7523")])
+P.scan_boards, P.detect_chip, P.ask_yes_no = _sv
+# One image found nearby: Enter takes it (beta.56: Enter skipped it)
+_rd = Path(tempfile.mkdtemp())
+(_rd / "ESP32_GENERIC-SPIRAM-20260406-v1.28.0.bin").write_bytes(b"x" * 64)
+_sv2 = (P._remembered_path, P.ask_yes_no)
+P._remembered_path = lambda k: None
+P.ask_yes_no = lambda *a, **k: False
+_find = lambda roots: P._find_cam_firmware_candidates(roots, markers=("esp32_generic-spiram",))
+answers("")
+with contextlib.redirect_stdout(io.StringIO()):
+    got = P.resolve_path(None, "image", remember_key="x", is_dir=False, search_roots=[_rd], hint_finder=_find)
+check('firmware: the one image found is used on Enter', got is not None and got.name.startswith("ESP32_GENERIC-SPIRAM"), got)
+answers("s")
+with contextlib.redirect_stdout(io.StringIO()):
+    got = P.resolve_path(None, "image", remember_key="x", is_dir=False, search_roots=[_rd], hint_finder=_find)
+check("firmware: 's' still skips", got is None, got)
+P._remembered_path, P.ask_yes_no = _sv2
+# No saved settings (beta.56): a flashed board gets fresh answers; an
+# update chooses between fresh answers and keeping the board's own
+_cw = P.config_wizard
+P.config_wizard = lambda bt: ({"node_name": "asked"}, None)
+seen = []
+_ac = P.ask_choice
+P.ask_choice = lambda q, opts: seen.append(opts) or opts[0]
+with contextlib.redirect_stdout(io.StringIO()):
+    prof = P._ask_profile("cam", erased=True)
+check('settings: a flashed board gets fresh answers, nothing offered', prof == {"node_name": "asked"} and not seen, seen)
+with contextlib.redirect_stdout(io.StringIO()):
+    P._ask_profile("cam", erased=False)
+check("settings: an update: fresh answers or keep the board's own, nothing saved",
+      len(seen[0]) == 2 and "Keep" in seen[0][1] and not any("saved" in o for o in seen[0]), seen)
+P.ask_choice, P.config_wizard = _ac, _cw
+# The release on a board whose modules went compiled (no example_node.py:
+# beta.56's first WROVER said "couldn't read the board's release")
+_br = []
+_rn = P.run
+P.run = lambda cmd, **k: _br.append(cmd[-1]) or (True, "")
+P.board_release("/dev/fake")
+P.run = _rn
+_bd = Path(tempfile.mkdtemp())
+(_bd / "example_node.mpy").write_bytes(b"M\x06\x00\x1f192.168.4.1\x00STUMP_RELEASE\x00\x0d1.0.0-beta.56\x00ap 10.0.0.1")
+_o = io.StringIO()
+_cwd = os.getcwd()
+os.chdir(_bd)
+with contextlib.redirect_stdout(_o):
+    exec(_br[0], {})
+os.chdir(_cwd)
+check('release: read from a compiled example_node (.mpy), not an IP', _o.getvalue().strip() == "STUMP_RELEASE:1.0.0-beta.56", _o.getvalue())
+# The hotspot name shown is the one broadcast (the firmware's own rule)
+check('hotspot preview: the default name, no address', P.preview_ssid(None, "192.168.4.1", False)[0] == "LaBuche-Stump.web.app")
+check('hotspot preview: a name of its own and the address, as the board writes it',
+      P.preview_ssid("Wrover", "192.168.5.1", True)[0] == "Wrover 192.168.5.1")
+# The port held by another program (a `screen` left running): said, with who
+_rs = P.subprocess.run
+class _R:
+    stdout = "p812\ncscreen\n"
+P.subprocess.run = lambda *a, **k: _R()
+check('port busy: who holds it', P.port_holder("/dev/cu.usbserial-120") == "screen (pid 812)")
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    P.explain_port_busy("/dev/cu.usbserial-120")
+check('... said, not a cable fault', "screen (pid 812)" in said.getvalue() and "Not a cable fault" in said.getvalue(), said.getvalue())
+check('... esptool\'s "Resource busy" is known', P._port_busy("[Errno 16] Resource busy: '/dev/cu.usbserial-120'"))
+P.subprocess.run = _rs
+# A chain number never the one of the Stump it joins
+check('chain: the number in a Stump hotspot\'s name', P._uplink_number("LaBuche1 192.168.5.1") == 5
+      and P._uplink_number("LaBuche-Stump.web.app") is None and P._uplink_number("Souche 192.168.4.1") is None)
+check('... mpremote\'s "failed to access" is a busy port', P._port_busy("mpremote: failed to access /dev/cu.x (it may be in use by another program)"))
+# The checks stop the Stump (mpremote): it's started again after them
+_calls = []
+_rn = P.run
+P.run = lambda cmd, **k: _calls.append(cmd) or (True, "SSID:LaBuche-Stump.web.app\nSTA:192.168.4.3 AP:192.168.6.1")
+with contextlib.redirect_stdout(io.StringIO()):
+    got = P.get_stump_ip("/dev/fake")
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    P._print_discovered_addrs(got)
+check('address lookup: a chain member\'s Wi-Fi said to be the Stump above\'s hotspot',
+      "LaBuche-Stump.web.app" in said.getvalue() and "not your home" in said.getvalue(), said.getvalue())
+check('address lookup: the Stump started again after it', got == {"sta": "192.168.4.3", "ap": "192.168.6.1", "ssid": "LaBuche-Stump.web.app"}
+      and _calls[-1][-1] == "reset", _calls[-1:])
+_calls.clear()
+_sv3 = (P.sd_card_status, P.release_check)
+P.sd_card_status = lambda port: (True, "OK:mounted", False)
+P.release_check = lambda port, app_dir=None: (True, "same", "1.0.0-beta.56")
+with contextlib.redirect_stdout(io.StringIO()):
+    try:
+        P.diagnostics("/dev/fake", "cam", interactive=False)
+    except Exception as e:
+        _calls.append(["error", repr(e)])
+check('diagnostics: the Stump started again at the end', _calls and _calls[-1][-1] == "reset", _calls[-2:])
+P.run = _rn
+P.sd_card_status, P.release_check = _sv3
+# A board in a chain over the home Wi-Fi: CHAIN_PARENT_IP written (and
+# cleared for a hotspot member), the result valid Python
+_cp = Path(tempfile.mkdtemp()) / "config.py"
+_cp.write_text(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.py"), encoding="utf-8").read(), encoding="utf-8")
+txt = P._generate_config_py(_cp, "LaBucheD", "Bob's Glitch", "pw", "192.168.6.200", 7633,
+                            chain={"enabled": True, "uplink_ssid": "Bob's Glitch", "uplink_pass": "pw", "subnet": 6,
+                                   "channel": 0, "secret": "s", "lan_parent_ip": "192.168.0.173"})
+txt = txt if isinstance(txt, str) else _cp.read_text(encoding="utf-8")
+ns = {}
+exec(compile(txt, "config.py", "exec"), ns)
+check('chain over the home Wi-Fi: CHAIN_PARENT_IP written', ns.get("CHAIN_PARENT_IP") == "192.168.0.173"
+      and ns.get("CHAIN_UPLINK_SSID") == "Bob's Glitch" and ns.get("CHAIN_SUBNET") == 6, {k: ns.get(k) for k in ("CHAIN_PARENT_IP", "CHAIN_UPLINK_SSID")})
+check('summary: a chain member\'s address named for the Stump above\'s Wi-Fi',
+      P._sta_note({"sta": "192.168.4.3", "ssid": "LaBuche-Stump.web.app"}) == ("Via the chain", "http://192.168.4.3/ on LaBuche-Stump.web.app")
+      and P._sta_note({"sta": "192.168.0.179", "ssid": "Bob's Glitch"})[0] == "On the Wi-Fi")
+# Its hotspot not up yet ("AP:" and nothing): no crash (beta.56)
+_rn = P.run
+P.run = lambda cmd, **k: (True, "SSID:Bob's Glitch\nSTA:192.168.0.120 AP:")
+with contextlib.redirect_stdout(io.StringIO()):
+    got = P.get_stump_ip("/dev/fake", retries=1)
+P.run = _rn
+check('address lookup: no hotspot yet, no crash', got == {"sta": "192.168.0.120", "ap": None, "ssid": "Bob's Glitch"}, got)
+# The last check: the board's page from this computer at its router
+# address, and its Heltec connected (beta.56: "certified" with an address
+# that worked from nowhere this computer was)
+PROF = {"node_name": "LaBucheD", "heltec_enabled": True}
+def _get(pages):
+    def get(url, timeout=4):
+        v = pages.get(url)
+        if isinstance(v, Exception) or v is None:
+            raise v or OSError("timed out")
+        return v
+    return get
+nop = lambda s: None
+with contextlib.redirect_stdout(io.StringIO()):
+    r1 = P.network_check("/dev/x", PROF, {"sta": "192.168.4.3", "ssid": "LaBuche-Stump.web.app"}, get=_get({}), sleep=nop, mine="192.168.0.50")
+    r2 = P.network_check("/dev/x", PROF, {"sta": "192.168.0.120", "ssid": "Bob's Glitch"}, get=_get({}), sleep=nop, mine="10.0.0.5")
+    ok_pages = {"http://192.168.0.120/node.json": {"name": "LaBucheD"}, "http://192.168.0.120/hw.json": {"state": "online"}}
+    r3 = P.network_check("/dev/x", PROF, {"sta": "192.168.0.120"}, get=_get(ok_pages), sleep=nop, mine="192.168.0.50")
+    r4 = P.network_check("/dev/x", PROF, {"sta": "192.168.0.120"}, sleep=nop, mine="192.168.0.50", wait_s=0.2,
+                         get=_get({"http://192.168.0.120/node.json": {"name": "LaBucheD"},
+                                   "http://192.168.0.120/hw.json": {"state": "connecting", "radios": [{"error": "no answer from 192.168.0.222:7633 in 3 s"}]}}))
+    r5 = P.network_check("/dev/x", PROF, {"sta": "192.168.0.120"}, sleep=nop, mine="192.168.0.50",
+                         get=_get({"http://192.168.0.120/node.json": {"name": "LaBuche"}}))
+    r6 = P.network_check("/dev/x", PROF, {"sta": "192.168.0.120"}, sleep=nop, mine="192.168.0.50", wait_s=0.2, get=_get({}))
+check("reach: joined another Stump's hotspot, not the router: not a pass, and said", not r1[0] and "hotspot" in r1[1] and "router" in r1[1], r1)
+check("reach: this computer on another network: not a pass, and said", not r2[0] and "isn't on the board's network" in r2[1], r2)
+check("reach: page from here and the Heltec connected: a pass, with the address to open",
+      r3 == (True, "its page answers at http://192.168.0.120/, and its Heltec is connected", "http://192.168.0.120/"), r3)
+check("reach: the Heltec not connected: not a pass, with its error", not r4[0] and "Heltec isn't connected" in r4[1] and "7633" in r4[1], r4)
+check("reach: another Stump at that address: not a pass", not r5[0] and "another Stump" in r5[1], r5)
+check("reach: no answer: not a pass", not r6[0] and "doesn't answer" in r6[1], r6)
+# A Stump image (image/README.md): the board says what it froze in, the
+# release comes from it, the upload skips those modules and clears stale
+# copies, and the partition tag the Provisioner carries is the table's
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "image"))
+import stage as _stage
+check('image: the Provisioner\'s partition tag is image/partitions-stump.csv\'s', P.STUMP_IMAGE_PARTITIONS == _stage.partitions_tag(),
+      (P.STUMP_IMAGE_PARTITIONS, _stage.partitions_tag()))
+_fz = _stage.frozen_modules()
+check('image: what\'s frozen is the Stump\'s modules, not config.py or main.py', "barkeep.py" in _fz and "urns/lxmf.py" in _fz
+      and "config.py" not in _fz and "main.py" not in _fz and not any(f.startswith(("fservbot/", "stumpid/")) for f in _fz), _fz[:5])
+_rn = P.run
+_sent = []
+P.run = lambda cmd, **k: _sent.append(cmd[-1]) or (True, 'IMAGE:{"release": "1.0.0-beta.56", "partitions": "%s", "frozen": ["barkeep.py", "urns/lxmf.py"]}' % P.STUMP_IMAGE_PARTITIONS)
+img = P.board_image("/dev/fake")
+check('image: the board\'s image read', img and img["release"] == "1.0.0-beta.56" and img["frozen"] == ["barkeep.py", "urns/lxmf.py"], img)
+P.run = lambda cmd, **k: (True, "IMAGE:none")
+check('image: a board without one', P.board_image("/dev/fake") is None)
+P.run = lambda cmd, **k: (True, "STUMP_RELEASE:1.0.0-beta.56") if "stump_image" in cmd[-1] else (True, "")
+check('image: the release read from it', P.board_release("/dev/fake") == "1.0.0-beta.56")
+_sent.clear()
+P.run = lambda cmd, **k: _sent.append(cmd[-1]) or (True, "REMOVED:3")
+with contextlib.redirect_stdout(io.StringIO()):
+    n = P._remove_stale_frozen("/dev/fake", ["barkeep.py", "urns/lxmf.py", "urns/interfaces/udp.py"])
+check('image: stale copies and empty package folders removed, deepest first', n == 3 and "'urns/interfaces'" in _sent[0]
+      and _sent[0].index("'urns/interfaces'") < _sent[0].index("'urns'"), _sent[0][-200:])
+P.run = _rn
+# The firmware question: in place on a board with this release's layout; erase otherwise
+_bi, _pb, _ac = P.board_image, P.pick_board_firmware, P.ask_choice
+P.pick_board_firmware = lambda port, path=None: ("esp32", Path("/x/stump-1.0.0-beta.56-wrover.bin"))
+seen = []
+P.ask_choice = lambda q, opts: seen.append(opts) or opts[0]
+P.board_image = lambda port: {"release": "1.0.0-beta.55", "partitions": P.STUMP_IMAGE_PARTITIONS, "frozen": []}
+with contextlib.redirect_stdout(io.StringIO()):
+    got = P.ask_flash("/dev/fake")
+check('image: same layout: update in place offered first, settings kept', got[0] and got[1] and len(seen[0]) == 3 and seen[0][0].startswith("Update"), (got, seen))
+seen.clear()
+P.board_image = lambda port: {"release": "1.0.0-beta.55", "partitions": "stump-old", "frozen": []}
+with contextlib.redirect_stdout(io.StringIO()):
+    got = P.ask_flash("/dev/fake")
+check('image: another layout: erase, no in-place update', got[0] and not got[1] and len(seen[0]) == 2 and seen[0][0].startswith("Put"), (got, seen))
+seen.clear()
+P.board_image = lambda port: None
+P.ask_choice = lambda q, opts: seen.append(opts) or opts[-1]
+with contextlib.redirect_stdout(io.StringIO()):
+    got = P.ask_flash("/dev/fake")
+check('image: nothing flashed when asked', got == (False, False, None, None), got)
+P.board_image, P.pick_board_firmware, P.ask_choice = _bi, _pb, _ac
+check('image: the release URL and markers', P.stump_image_url("esp32", "1.0.0-beta.56").endswith("/v1.0.0-beta.56/stump-1.0.0-beta.56-wrover.bin")
+      and P.stump_image_markers("esp32s3", "1.0.0-beta.56") == ("stump-1.0.0-beta.56-s3cam",))
 print('FAILURES', FAIL)

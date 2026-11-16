@@ -6,12 +6,51 @@ class _M: pass
 _m = _M(); _m.aes = lambda *a, **k: None
 sys.modules['ucryptolib'] = _m; sys.modules['cryptolib'] = _m
 sys.path.insert(0, '.')
+if os.getenv('STUMP_FROZEN'):
+    # The tests on a build with the Stump frozen in (image/README.md): the
+    # frozen modules right after the board's "filesystem" (the test
+    # tree), before this folder -- whose test files (librarian.py...)
+    # would otherwise be found as the Stump's modules.
+    sys.path.insert(1, '.frozen')
 ROOT = os.getcwd() + '/_sd_web'
 os.system('rm -rf %s && mkdir -p %s/shared %s/tools %s/home' % (ROOT, ROOT, ROOT, ROOT))
 import fserv
 fserv.SD_MOUNT = ROOT; fserv.SHARED_DIR = ROOT + '/shared'; fserv.TOOLS_DIR = ROOT + '/tools'
 fserv.HOME_DIR = ROOT + '/home'; fserv.LEDGER_FILE = ROOT + '/ledger.json'
 fserv.sd_ok = True
+
+
+# The card: a pretend 512 MB one, what's in the test's _sd_web folder
+# counted as used. fserv measured the real disk under it (statvfs), so a
+# CI machine with its disk over 75% full made every upload a 507 "card
+# full" (twice on 2026-11-03). A test that wants a fuller card sets its
+# own (upload_fair does).
+CARD_BYTES = 512 * 1024 * 1024
+
+
+def _card_used(p):
+    n = 0
+    try:
+        for e in os.ilistdir(p):
+            q = p + '/' + e[0]
+            if e[1] == 0x4000:
+                n += _card_used(q)
+            else:
+                try:
+                    n += os.stat(q)[6]
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return n
+
+
+def _card_stats():
+    used = _card_used(ROOT)
+    return (CARD_BYTES, CARD_BYTES - used, used / CARD_BYTES)
+
+
+fserv.get_storage_stats = _card_stats
 import billboard
 billboard.storage_file = lambda: ROOT + '/billboard.txt'
 import barkeep
@@ -87,7 +126,20 @@ def req(path, body=b'', headers=(), method=None, declared=None, secure=False):
     head = head.decode()
     LAST_HEAD[0] = head
     ct = [l.split(': ', 1)[1] for l in head.split('\r\n') if l.lower().startswith('content-type')]
-    return head.split('\r\n')[0][9:], (ct[0] if ct else '-'), out.decode('utf-8', 'replace')
+    return head.split('\r\n')[0][9:], (ct[0] if ct else '-'), _text(out)
+
+
+def _text(b):
+    """The body as text. MicroPython 1.28 (the boards') raises on bytes that
+    aren't UTF-8 whatever the errors argument; later ones replace them."""
+    try:
+        return b.decode('utf-8', 'replace')
+    except UnicodeError:
+        out = bytearray(b)
+        for i in range(len(out)):
+            if out[i] >= 128:
+                out[i] = 63                     # '?' for each byte that isn't ASCII
+        return out.decode('utf-8')
 
 
 LAST_HEAD = ['']

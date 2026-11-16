@@ -66,6 +66,13 @@ MESH_GREETING_MAX = 200
 # destination, not this node's main identity.
 REANNOUNCE_INTERVAL = 120
 
+# LXMF stamps (opt-in, /admin -> Stump settings -> Announcing). A
+# Sideband user can require a stamp on every message they receive; with
+# this on, the Stump keeps and uses the tickets it's given, and a computer
+# Stump makes the stamp by proof of work (a board can't). Off: no stamps,
+# no tickets, as before 1.0.0-beta.53.
+LXMF_STAMPS = False
+
 # Announce rebroadcast throttling. When this node relays for the mesh,
 # it won't rebroadcast more than ANNOUNCE_RATE_MAX announces from the
 # same source within ANNOUNCE_RATE_WINDOW seconds -- protects the wider
@@ -152,7 +159,7 @@ CONFIG = {
 CHAIN_ENABLED = False
 CHAIN_UPLINK_SSID = ""     # the Wi-Fi name of the Stump before this one; "" = this is the first (root)
 CHAIN_UPLINK_PASS = ""
-CHAIN_SUBNET = 4           # this Stump's own Wi-Fi is 192.168.<this>.1: a different number on each Stump
+CHAIN_SUBNET = 4           # this Stump's own Wi-Fi is 192.168.<this>.1 (2 to 254), in a chain or not: a different number on each Stump
 CHAIN_CHANNEL = 11         # first Stump only: the Wi-Fi channel the whole chain uses
 CHAIN_SECRET = ""          # the same on every Stump of the chain, so visitors can't join it
 CHAIN_LAN = True           # first Stump, with a secret: computers on the Wi-Fi it joined (WIFI_SSID) join there too
@@ -170,12 +177,16 @@ CREDITS_ENABLED = False
 CREDIT_WEIGHTS = {'video': 3, 'music': 2, 'document': 1, 'other': 1}
 
 # ---- Plugin settings (added by the Provisioner) ----
-AUTH_ADMIN_PASSWORD = 'TeK'
+AUTH_ADMIN_PASSWORD = ''          # set by the Provisioner's setup (required there)
 AUTH_MODE = 'open'
-FSERVBOT_OP_PASSWORD = 'TeK_Knoh'
+FSERVBOT_OP_PASSWORD = ''         # set by the Provisioner's setup (blank: the bot's editing off)
 
 # ---- Features offered: any of chat, billboard, files, about (added by the Provisioner) ----
 FEATURES = ['chat', 'billboard', 'files']
 
 # ---- Site theme: amber, phosphor, oled or paper (added by the Provisioner) ----
 THEME = 'paper'
+
+# ---- This Stump's language: fr, en or es (1.0.0-beta.67; Arborist and /admin set it) ----
+# For visitors who haven't picked one, and what's posted for everyone (the fserv bot).
+DEFAULT_LANG = 'fr'

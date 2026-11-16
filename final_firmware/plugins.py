@@ -21,6 +21,11 @@
 # off from /admin without a laptop, and a plugin that hangs or resets the
 # board while starting is switched off automatically at the next boot.
 
+try:
+    from keepalive import doing as _doing
+except ImportError:
+    def _doing(label):
+        pass
 import webtext
 import time
 
@@ -29,7 +34,7 @@ try:
 except ImportError:
     import json
 
-API_VERSION = 1
+API_VERSION = 4
 
 # In-house plugins: the only ones loaded in safe mode, and the only ones
 # allowed a gate priority below 20 (the access-control band).
@@ -57,7 +62,8 @@ STABLE_AFTER_S = 60
 # Budgets
 CMD_GAP_MS = 1500             # one plugin command per client per 1.5 s
 CMD_PER_MIN = 15              # and at most 15 a minute
-POSTS_PER_MIN = 6             # room posts per plugin per minute
+# Room posts per plugin: BarKeep's (barkeep.PLUGIN_POSTS_PER_MIN, a rolling
+# minute with a short queue; plugin API 4).
 MESH_LINES_DEFAULT = 1        # reply lines a mesh user gets per command
 MESH_LINES_MAX = 3
 MESH_LINE_CHARS = 200
@@ -77,9 +83,16 @@ _pages = {}       # plugin -> {sub: {"fn", "raw"}}
 _cards = []       # [{"plugin", "href", "label", "sub"}]
 _timers = []      # [{"plugin", "fn", "every", "next", "fails"}]
 _services = {}    # name -> (plugin, obj)
+_mesh_out = []    # [priority, seq, plugin, fn], sorted: what the Stump sends apps over LXMF
+_doors = {}       # (app, aspects) -> Door: a plugin's Reticulum destination
+_net = [None]     # the Stump's identity, once Reticulum is up (network_ready)
+_ann = []         # [plugin, app, aspects, fn]: announces a plugin listens for (API 3)
+_panels = {}      # plugin -> (title, render, handle): its section in /admin (API 3)
+_ann_hooked = [False]
+DOOR_APPS_RESERVED = ("lxmf", "stump", "rnstransport")
+DOOR_REQUEST_MAX = 4096        # bytes a request to a plugin's destination may carry
 _seq = [0]
 _cmd_use = {}     # client_id -> [last_ms, window_start_ms, count]
-_post_use = {}    # plugin -> [window_start_ms, count]
 _safe = {"on": False, "reason": "", "culprit": None, "stable": False}
 
 
@@ -214,10 +227,66 @@ class Api:
             _cards.append({"plugin": self.name, "href": base + ("/" + path if path else "/"),
                            "label": nav, "sub": sub})
 
+    def post(self, text, room=None, wait=True):
+        """A line in a room ("main" unless given), as self.nick, from
+        anywhere -- a timer, a poll closing: BarKeep paces it like
+        ctx.post(). True if posted or waiting its turn, False if refused.
+        wait=False: refused at once when over the budget (not queued).
+        Plugin API 4 (1.0.0-beta.61)."""
+        return _post(self.name, self.nick, room, text, wait)
+
     def every(self, seconds, fn):
         seconds = max(TIMER_MIN_S, int(seconds))
         _timers.append({"plugin": self.name, "fn": fn, "every": seconds,
                         "next": time.ticks_add(_now_ms(), seconds * 1000), "fails": 0})
+
+    def mesh_out(self, fn, priority=DEFAULT_PRIORITY):
+        """fn(dest_hex, text, title) for each LXMF message the Stump sends
+        to a person's app (not to other Stumps): return None to leave it,
+        or (text, title). Plugin API 2 (1.0.0-beta.53)."""
+        _insert(_mesh_out, int(priority), self.name, fn)
+
+    def node(self, app_name, *aspects):
+        """A Reticulum destination of the Stump's own identity, e.g.
+        node("nomadnetwork", "node"): door.handle(path, fn) answers link
+        requests with fn(path, data, remote_hex) -> bytes or str (None:
+        no answer); door.announce(app_data). The core's own names (lxmf,
+        stump, ...) are refused. Plugin API 2 (1.0.0-beta.53)."""
+        if not app_name or app_name in DOOR_APPS_RESERVED or "." in app_name:
+            raise ValueError("a plugin can't use the destination name " + repr(app_name))
+        key = (app_name, tuple(aspects))
+        d = _doors.get(key)
+        if d is not None and d.plugin != self.name:
+            raise ValueError("%s is already %s's" % (".".join((app_name,) + tuple(aspects)), d.plugin))
+        if d is None:
+            d = _doors[key] = Door(self.name, app_name, tuple(aspects))
+            if _net[0] is not None:
+                d._bind(_net[0])
+        return d
+
+    def on_announce(self, app_name, aspects, fn):
+        """fn(dest_hex, app_data) for each announce of that kind heard
+        (e.g. "nomadnetwork", ("node",)). Plugin API 3 (1.0.0-beta.55)."""
+        _ann.append([self.name, app_name, tuple(aspects), fn])
+        if _net[0] is not None:
+            _hook_announces()
+
+    def admin_panel(self, title, render, handle):
+        """A section of this plugin's own in /admin, behind its login.
+        render(lang, hidden) -> HTML; each of its forms posts to
+        /admin/panel and includes `hidden` (the admin session and this
+        plugin's name). handle(fields, lang) -> a message for the admin,
+        called only for a logged-in admin. title: a string, {lang:
+        string} or fn(lang). Plugin API 3 (1.0.0-beta.55)."""
+        _panels[self.name] = (title, render, handle)
+
+    def connect(self, dest_hex, app_name, aspects, identify=False):
+        """A link to a remote Reticulum destination (another node's), made
+        when first used: remote.request(path, data, fn) -> fn(response or
+        None); remote.send(bytes), remote.on_packet(fn), remote.on_close(fn),
+        remote.is_open(), remote.close(). identify: prove the Stump's
+        identity on it. Plugin API 3 (1.0.0-beta.55)."""
+        return Remote(self.name, dest_hex, app_name, tuple(aspects), identify)
 
     def provide(self, service, obj):
         _services[service] = (self.name, obj)
@@ -350,11 +419,12 @@ class Ctx:
         if line:
             self._replies.append(str(line))
 
-    def post(self, text, room=None):
-        """A line in the room, as the plugin's nick; False if the plugin
-        is over its posting budget."""
+    def post(self, text, room=None, wait=True):
+        """A line in the room (this line's, unless room is given), as the
+        plugin's nick, through BarKeep's posting budget: True if posted or
+        waiting its turn, False if refused (wait=False: not queued)."""
         return _post(self.plugin, self._api.nick if self._api else self.plugin,
-                     room or self.room, text)
+                     room or self.room, text, wait)
 
     def t(self, key, **kw):
         if self._api is not None:
@@ -369,21 +439,11 @@ def _bind(ctx, plugin):
     ctx._api = rec.get("api") if rec else None
 
 
-def _post(plugin, nick, room, text):
-    if not text:
-        return False
-    now = _now_ms()
-    use = _post_use.get(plugin)
-    if use is None or time.ticks_diff(now, use[0]) > 60000:
-        use = _post_use[plugin] = [now, 0]
-    if use[1] >= POSTS_PER_MIN:
-        if use[1] == POSTS_PER_MIN:
-            _log(plugin, "over its posting budget (%d a minute); dropping" % POSTS_PER_MIN)
-        use[1] += 1
-        return False
-    use[1] += 1
-    import rrc
-    return rrc.post(room, nick, str(text)[:rrc.MAX_MESSAGE_LEN], bot=True) is not None
+def _post(plugin, nick, room, text, wait=True):
+    """BarKeep posts it (barkeep.plugin_post): kept for packs written
+    before stump.post() (plugin API 4)."""
+    import barkeep
+    return barkeep.plugin_post(plugin, nick, room, text, wait)
 
 
 def _lines(result):
@@ -398,6 +458,7 @@ def _call(plugin, what, fn, *args):
     """Runs one plugin callback: (ok, result). Exceptions are logged with
     the plugin's name and never reach the chat; slow ones are logged."""
     t0 = _now_ms()
+    _doing("plugin %s: %s" % (plugin, what))
     try:
         res = fn(*args)
         ok = True
@@ -704,6 +765,11 @@ async def scheduler_loop():
     import uasyncio as asyncio
     while True:
         await asyncio.sleep(1)
+        try:
+            import barkeep
+            barkeep.plugin_posts_tick()       # plugin lines waiting their minute
+        except Exception as e:
+            _log("barkeep", "posting the waiting lines failed: %r" % e)
         now = _now_ms()
         for t in list(_timers):
             if t["fails"] >= TIMER_MAX_FAILS or not _active(t["plugin"]):
@@ -712,6 +778,7 @@ async def scheduler_loop():
                 continue
             t["next"] = time.ticks_add(now, t["every"] * 1000)
             t0 = _now_ms()
+            _doing("plugin %s: its timer" % t["plugin"])
             try:
                 res = t["fn"]()
                 if hasattr(res, "send"):
@@ -726,11 +793,43 @@ async def scheduler_loop():
 
 
 async def stable_loop():
-    """Clears the safe-mode marker once the node has run for a minute."""
+    """Clears the safe-mode marker once the node has run for a minute,
+    then tries again a built-in plugin that failed to start."""
     import uasyncio as asyncio
     await asyncio.sleep(STABLE_AFTER_S)
     _safe["stable"] = True
     clear_marker()
+    retry_core()
+
+
+def retry_core():
+    """A built-in plugin (stumpid, fservbot) that failed to start at boot
+    gets one more try once the node is up (1.0.0-beta.73): stumpid is
+    the access control, and a start that failed for a passing reason
+    (memory, the card) left /auth unknown until the next restart."""
+    out = []
+    for name in CORE_PLUGINS:
+        rec = _plugins.get(name)
+        if rec is None or rec["state"] != "failed":
+            continue
+        _log(name, "failed to start (%s): trying again" % rec["error"])
+        rec["error"] = ""
+        if load_one(name):
+            _log(name, "started on the second try")
+            out.append(name)
+    return out
+
+
+def why_not(name):
+    """Why plugin `name` isn't running (for its commands' answer), or
+    None if it is."""
+    rec = _plugins.get(name)
+    if rec is None:
+        return "not installed"
+    if rec["state"] == "on":
+        return None
+    st = _load_state()
+    return st["auto_off"].get(name) or rec["error"] or rec["state"]
 
 
 # ── loading ───────────────────────────────────────────────────────────
@@ -760,7 +859,6 @@ def _mem_free():
         import gc
         if getattr(gc, "STUMP_NO_MEM_FREE", False):
             return None     # a computer: no free-RAM figure, so no "0 B RAM" per plugin
-        gc.collect()
         return gc.mem_free()
     except Exception:
         return None
@@ -808,9 +906,306 @@ def load_one(name):
         return False
 
 
+class Door:
+    """A plugin's Reticulum destination (Api.node). Made once Reticulum is
+    up (network_ready); answers only while its plugin is on."""
+
+    def __init__(self, plugin, app_name, aspects):
+        self.plugin = plugin
+        self.app = app_name
+        self.aspects = aspects
+        self.dest = None
+        self._handlers = {}
+
+    @property
+    def hexhash(self):
+        return self.dest.hexhash if self.dest is not None else None
+
+    def handle(self, path, fn):
+        self._handlers[path] = fn
+        if self.dest is not None:
+            self._register(path)
+
+    def on_link(self, fn):
+        """fn(session) for each link opened to this destination (a
+        Session: send(), on_packet(), remote_hex(), is_open(), close()).
+        Links arriving while the plugin is off are closed."""
+        self._on_link = fn
+        if self.dest is not None:
+            self._register_links()
+
+    def _register_links(self):
+        door = self
+
+        def established(link):
+            fn = getattr(door, "_on_link", None)
+            if fn is None or not _active(door.plugin):
+                try:
+                    link.teardown()
+                except Exception:
+                    pass
+                return
+            _call(door.plugin, "link", fn, Session(link, door.plugin))
+
+        self.dest.set_link_established_callback(established)
+
+    def announce(self, app_data=None):
+        if self.dest is None or not _active(self.plugin):
+            return False
+        if isinstance(app_data, str):
+            app_data = app_data.encode("utf-8")
+        ok, _ = _call(self.plugin, "announce", self.dest.announce, app_data)
+        return ok
+
+    def _bind(self, identity):
+        from urns.destination import Destination
+        self.dest = Destination(identity, Destination.IN, Destination.SINGLE, self.app, *self.aspects)
+        try:
+            self.dest.set_max_request_size(DOOR_REQUEST_MAX)
+        except Exception:
+            pass
+        for p in self._handlers:
+            self._register(p)
+        if getattr(self, "_on_link", None) is not None:
+            self._register_links()
+
+    def _register(self, path):
+        from urns.destination import Destination
+        door = self
+
+        def gen(path=None, data=None, request_id=None, link_id=None, remote_identity=None, requested_at=None):
+            fn = door._handlers.get(path)
+            if fn is None or not _active(door.plugin):
+                return None
+            who = None
+            try:
+                if remote_identity is not None:
+                    who = remote_identity.hash.hex()
+            except Exception:
+                pass
+            ok, res = _call(door.plugin, "request " + str(path), fn, path, data, who)
+            if not ok or res is None:
+                return None
+            return res.encode("utf-8") if isinstance(res, str) else bytes(res)
+
+        self.dest.register_request_handler(path, response_generator=gen, allow=Destination.ALLOW_ALL)
+
+
+class Session:
+    """One link to a plugin's destination, as the plugin sees it."""
+
+    def __init__(self, link, plugin):
+        self._link = link
+        self._plugin = plugin
+
+    def remote_hex(self):
+        """The identity the other side proved (Identify), hex; or None."""
+        try:
+            r = self._link.remote_identity
+            return r.hash.hex() if r is not None else None
+        except Exception:
+            return None
+
+    def is_open(self):
+        try:
+            from urns.link import Link
+            return self._link.status == Link.ACTIVE and _active(self._plugin)
+        except Exception:
+            return False
+
+    def send(self, data):
+        """One packet on the link (keep it under ~380 bytes)."""
+        if not self.is_open():
+            return False
+        self._link.send(bytes(data))
+        return True
+
+    def on_packet(self, fn):
+        """fn(data) for each packet the other side sends."""
+        plugin = self._plugin
+
+        def cb(plaintext, packet):
+            if _active(plugin):
+                _call(plugin, "packet", fn, bytes(plaintext))
+
+        self._link.set_packet_callback(cb)
+
+    def close(self):
+        try:
+            self._link.teardown()
+        except Exception:
+            pass
+
+
+def _hook_announces():
+    if _ann_hooked[0]:
+        return
+    _ann_hooked[0] = True
+    from urns.transport import Transport
+    from urns.identity import Identity
+    from urns.destination import Destination
+
+    def heard(dest_hash, app_data, packet):
+        if not _ann:
+            return
+        ident = Identity.recall(dest_hash)
+        if ident is None:
+            return
+        for plugin, app, aspects, fn in list(_ann):
+            if _active(plugin):
+                try:
+                    match = Destination.hash(ident, app, *aspects) == dest_hash
+                except Exception:
+                    match = False
+                if match:
+                    _call(plugin, "announce", fn, dest_hash.hex(), app_data)
+
+    Transport.register_announce_handler(heard)
+
+
+class Remote:
+    """A plugin's link to another node's destination (Api.connect)."""
+    TIMEOUT = 30
+
+    def __init__(self, plugin, dest_hex, app, aspects, identify):
+        self.plugin = plugin
+        self.hex = dest_hex
+        self.app = app
+        self.aspects = aspects
+        self.identify = identify
+        self.link = None
+        self._queue = []           # what waits for the link: ("req", path, data, fn) or ("send", data)
+        self._on_packet = None
+        self._on_close = None
+        self.failed = False
+
+    def is_open(self):
+        try:
+            from urns.link import OutgoingLink
+            return self.link is not None and self.link.status == OutgoingLink.ACTIVE
+        except Exception:
+            return False
+
+    def _open(self):
+        if self.link is not None or _net[0] is None:
+            return
+        from urns.transport import Transport
+        from urns.identity import Identity
+        from urns.destination import Destination
+        from urns.link import OutgoingLink
+        h = bytes.fromhex(self.hex)
+        r = self
+
+        def fail():
+            r.failed = True
+            for item in r._queue:
+                if item[0] == "req":
+                    _call(r.plugin, "request failed", item[3], None)
+            r._queue = []
+            if r._on_close:
+                _call(r.plugin, "link closed", r._on_close)
+
+        def go():
+            ident = Identity.recall(h)
+            if ident is None:
+                fail()
+                return
+            dest = Destination(ident, Destination.OUT, Destination.SINGLE, r.app, *r.aspects)
+
+            def up(link):
+                if r.identify:
+                    link.identify(_net[0])
+                if r._on_packet:
+                    link.packet_callback = lambda data, pkt: _call(r.plugin, "packet", r._on_packet, bytes(data))
+                q, r._queue = r._queue, []
+                for item in q:
+                    r._do(item)
+
+            def down(link):
+                r.link = None
+                fail()
+
+            r.link = OutgoingLink(dest, established_callback=up, closed_callback=down)
+
+        Transport.ensure_path(h, go, on_timeout=fail)
+
+    def _do(self, item):
+        if item[0] == "req":
+            _, path, data, fn = item
+            plugin = self.plugin
+            rid = self.link.request(path, data,
+                                    response_callback=lambda rid, resp: _call(plugin, "response", fn, resp),
+                                    failed_callback=lambda rid: _call(plugin, "request failed", fn, None),
+                                    timeout=self.TIMEOUT, max_response_size=64 * 1024)
+            if rid is None:
+                _call(plugin, "request failed", fn, None)
+        else:
+            self.link.send(item[1])
+
+    def request(self, path, data, fn):
+        item = ("req", path, data, fn)
+        if self.is_open():
+            self._do(item)
+        else:
+            self._queue.append(item)
+            self._open()
+
+    def send(self, data):
+        item = ("send", bytes(data))
+        if self.is_open():
+            self._do(item)
+        else:
+            self._queue.append(item)
+            self._open()
+
+    def on_packet(self, fn):
+        self._on_packet = fn
+        if self.link is not None:
+            plugin = self.plugin
+            self.link.packet_callback = lambda data, pkt: _call(plugin, "packet", fn, bytes(data))
+
+    def on_close(self, fn):
+        self._on_close = fn
+
+    def close(self):
+        if self.link is not None:
+            try:
+                self.link.teardown()
+            except Exception:
+                pass
+        self.link = None
+
+
+def network_ready(identity):
+    """Reticulum is up (example_node): plugins' destinations made now."""
+    _net[0] = identity
+    if _ann:
+        _hook_announces()
+    for d in list(_doors.values()):
+        if d.dest is None:
+            try:
+                d._bind(identity)
+            except Exception as e:
+                _log(d.plugin, "destination not made: %s" % e)
+
+
+def mesh_out(dest_hex, text, title):
+    """mesh_out hooks, in priority order, each seeing the last one's
+    output: the (text, title) to send."""
+    for _, _, plugin, fn in _mesh_out:
+        if not _active(plugin):
+            continue
+        ok, res = _call(plugin, "mesh_out", fn, dest_hex, text, title)
+        if ok and res is not None:
+            text, title = res[0], res[1]
+    return text, title
+
+
 def _unregister(name):
-    for lst in (_gates, _listeners, _results):
+    for lst in (_gates, _listeners, _results, _mesh_out):
         lst[:] = [e for e in lst if e[2] != name]
+    _ann[:] = [e for e in _ann if e[0] != name]
+    _panels.pop(name, None)
     for w in [w for w, e in _commands.items() if e["plugin"] == name]:
         del _commands[w]
     _pages.pop(name, None)
@@ -827,7 +1222,17 @@ def load_all():
     if marker is not None:
         _safe["on"] = True
         culprit = marker.get("plugin")
-        if culprit:
+        if culprit in PROTECTED:
+            # stumpid is the access control (and checks /admin's password):
+            # never switched off for this. A board is reset while it starts
+            # often enough on purpose -- Arborist and the Provisioner reset
+            # it, or stop it for a prompt, each time they connect -- and once
+            # off, /admin, where it's turned back on, refused every password
+            # (1.0.0-beta.73).
+            print("[plugin] SAFE MODE: %s was starting when the node last stopped -- "
+                  "it's the access control, so it starts anyway" % culprit)
+            _safe["on"] = False
+        elif culprit:
             # It reset or hung the board while starting: off until someone
             # turns it back on in /admin.
             _safe["culprit"] = culprit
@@ -843,21 +1248,35 @@ def load_all():
             _safe["reason"] = "running"
             print("[plugin] SAFE MODE: the node stopped within %d s of starting last time -- "
                   "loading only %s this boot" % (STABLE_AFTER_S, ", ".join(CORE_PLUGINS)))
+    stuck = [n for n in PROTECTED if n in st["off"]]
+    if stuck:
+        # Switched off by an earlier firmware's safe mode: back on.
+        for n in stuck:
+            st["off"].remove(n)
+            st["auto_off"].pop(n, None)
+        _save_state(st)
+        print("[plugin] %s was switched off (safe mode, before 1.0.0-beta.73): back on" % ", ".join(stuck))
     running = []
-    for name in discover():
-        rec = _plugins.setdefault(name, _record(name, "?"))
-        if name not in _order:
-            _order.append(name)
-        if name in st["off"]:
-            rec["state"] = "off"
-            continue
-        if _safe["on"] and name not in CORE_PLUGINS:
-            rec["state"] = "off"
-            rec["error"] = "safe mode"
-            continue
-        _write_marker({"plugin": name})
-        if load_one(name):
-            running.append(name)
+    try:
+        for name in discover():
+            rec = _plugins.setdefault(name, _record(name, "?"))
+            if name not in _order:
+                _order.append(name)
+            if name in st["off"]:
+                rec["state"] = "off"
+                continue
+            if _safe["on"] and name not in CORE_PLUGINS:
+                rec["state"] = "off"
+                rec["error"] = "safe mode"
+                continue
+            _write_marker({"plugin": name})
+            if load_one(name):
+                running.append(name)
+    except KeyboardInterrupt:
+        # Stopped on purpose (Ctrl+C: Arborist, the Provisioner, a REPL),
+        # not a plugin's fault: no safe mode at the next start.
+        clear_marker()
+        raise
     _write_marker({"plugin": None})
     if running:
         print("[plugin] active:", ", ".join(running))
@@ -962,3 +1381,28 @@ def admin_chat(rest, lang=None):
     key = ("plugin_on_now" if now else "plugin_on_failed") if action == "on" else \
           ("plugin_off_now" if now else "plugin_off_restart")
     return [i18n.t(key, lang, name=name)]
+
+
+def admin_panels(lang, pw):
+    """[(plugin, title, html)] for /admin: active plugins' own sections."""
+    out = []
+    for name in sorted(_panels):
+        if not _active(name):
+            continue
+        title, render, _ = _panels[name]
+        import billboard
+        hidden = ("<input type='hidden' name='admin_pass' value='" + billboard._esc(pw) + "'>"
+                  "<input type='hidden' name='plugin' value='" + billboard._esc(name) + "'>")
+        ok, html = _call(name, "admin panel", render, lang, hidden)
+        if ok and html:
+            out.append((name, _text(title, lang), html))
+    return out
+
+
+def admin_panel_post(name, fields, lang):
+    """A logged-in admin's form from a plugin's /admin section."""
+    p = _panels.get(name)
+    if p is None or not _active(name):
+        return None
+    ok, msg = _call(name, "admin panel post", p[2], fields, lang)
+    return msg if ok else None

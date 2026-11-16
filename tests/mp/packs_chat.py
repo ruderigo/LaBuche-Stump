@@ -22,7 +22,7 @@ def say(cid, t):
     import tavern.install as T; T._flood.clear()
     r, nr = rrc.handle_input(cid, 'main', t); return r
 def last(n=1): return [(m['nick'], m['body']) for m in rrc.since('main', 0)][-n:]
-r = say(A, '!roll 3d6'); check('roll posts', last()[0][0] == 'Tavernier' and 'alice rolls 3d6' in last()[0][1], last())
+r = say(A, '!roll 3d6'); check('roll posts', last()[0][0] == rrc.bot_nick('Tavernier') and 'alice rolls 3d6' in last()[0][1], last())
 check('roll bad', say(A, '!roll 99d6')[0].startswith('usage'))
 say(A, '!roll 20'); check('roll d20 shorthand', 'rolls 1d20' in last()[0][1], last())
 say(A, '!8ball will it rain?'); check('8ball', last()[0][1].startswith('🎱 alice'), last())
@@ -48,7 +48,9 @@ check('vote status', 'yes 0 · 2) no 1 · 3) maybe 1' in say(B, '!vote')[0], say
 check('vote close not yours', 'only alice' in say(B, '!vote close')[0])
 import tavern.install as T
 T._state['polls']['main']['ends'] = 0
+import barkeep; barkeep.plugin_posts_reset()     # (the Tavern's posts so far: a new minute)
 T._tick(); check('timer closes poll (node language)', last()[0][1].startswith('🗳 Résultat : Pizza tonight?') and 'main' not in T._state['polls'], last())
+check('... through BarKeep\'s posting budget (counted for the Tavern)', len(barkeep._plugin_sent.get('tavern', [])) == 1, barkeep._plugin_sent)
 check('saved file', os.listdir(SD + '/plugins/tavern') == ['tavern.json'])
 # flood
 T._flood.clear(); plugins._cmd_use.clear()
@@ -58,7 +60,7 @@ check('flood guard', rs[:6] == [[]] * 6 and rs[6] and rs[6][0].startswith('⧗')
 CID = 'bagaibqabciqkq6rth6jhr2vkh7c2ip7p6bsmdxmslbia47rjbmwpcz6wwu6veya'
 T._flood.clear()
 say(B, 'grab this: rnfs:' + CID + ' great read')
-check('spotter hint', last()[0][0] == 'Tavernier' or 'rnfs get ' + CID in last()[0][1], last())
+check('spotter hint', last()[0][0] == rrc.bot_nick('Tavernier') or 'rnfs get ' + CID in last()[0][1], last())
 import rnfs.install as R
 check('spotted', R._state['spotted'][0][0] == CID, R._state['spotted'])
 say(B, 'and bafkreigqte4wbglswc74766w445b67scla7kd2wvrqtp6t7a2ofw32znny too')

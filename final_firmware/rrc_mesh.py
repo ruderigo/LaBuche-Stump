@@ -5,6 +5,12 @@
 # MeshCommander (or any LXMF-capable) peer can participate in the room
 # as a named user alongside the local walk-up crowd.
 
+try:
+    from keepalive import doing as _doing
+except ImportError:
+    def _doing(label):
+        pass
+from urns.mem import collect as _gc_collect
 import time
 import rrc
 import i18n
@@ -102,8 +108,11 @@ def _on_chain(dest_hash_hex, message=None):
 
 
 def _chain_stump(dest_hash_hex):
-    """A Stump (heard by its beacon) on this Stump's chain."""
-    return rrc.is_stump(dest_hash_hex) and _on_chain(dest_hash_hex)
+    """A Stump (heard by its beacon) on this Stump's chain: reached over
+    the chain, and not one whose beacon says it's in no chain or another
+    (a LoRa Stump reached through this chain's Stump with a radio: its
+    path and its messages come over the chain link too; 1.0.0-beta.68)."""
+    return rrc.is_stump(dest_hash_hex) and _on_chain(dest_hash_hex) and not _other_chain(dest_hash_hex)
 
 
 # People on the other Stumps of the chain, as DM contacts "rod@LaBuche":
@@ -207,16 +216,135 @@ def _lora_start(h):
     return max(_lora_marks.get(h, floor), floor)
 
 
+# A Stump is alive while the time in its announces keeps rising: each one
+# it sends carries the moment it was made (the path table's "emitted").
+# A copy passed on later (a path request answered from another Stump's
+# memory) carries the old moment, so it doesn't count (1.0.0-beta.60). Its
+# clock may be off (no internet): only whether it rises matters, seen
+# here: hash -> [emitted, when it last rose here].
+STUMP_QUIET_S = 1800          # not risen for this long: gone (announces come every 2 minutes)
+RETIRE_QUIET_S = 600          # ... and with another identity live under its name, at its address
+_risen = {}
+
+
+def _quiet_for(h, now=None):
+    """Seconds since Stump h's announces last brought a newer time, or
+    None when there's no route to it."""
+    now = now or time.time()
+    try:
+        from urns.transport import Transport
+        from urns import const
+        e = Transport.path_table.get(bytes.fromhex(h))
+    except Exception:
+        return 0
+    if e is None:
+        return None
+    em = e[const.IDX_PT_EMITTED]
+    r = _risen.get(h)
+    if r is None or em > r[0]:
+        _risen[h] = [em, now]
+        if len(_risen) > 128:
+            _risen.pop(min(_risen, key=lambda k: _risen[k][1]))
+        return 0
+    return now - r[1]
+
+
+def _alive(h, now=None):
+    q = _quiet_for(h, now)
+    return q is None or q < _setting("STUMP_QUIET_S", STUMP_QUIET_S)
+
+
+def _tidy_replaced(now=None):
+    """A Stump set up again: a new identity, the same name, at the same
+    address on the home network as one already known whose announces have
+    stopped -- that one is the old identity: retired, its name free for the
+    new one (1.0.0-beta.60: it held it, and the new one showed as
+    "LaBuche1" until every Stump restarted)."""
+    try:
+        import discovery
+    except Exception:
+        return
+    now = now or time.time()
+    by = {}
+    for h, v in list(discovery._known.items()):
+        n = (v.get("name") or "").lower()
+        if n:
+            by.setdefault(n, []).append(h)
+    for n, hs in by.items():
+        if len(hs) < 2:
+            continue
+        lim = _setting("STUMP_RETIRE_QUIET_S", RETIRE_QUIET_S)
+        qs = {h: _quiet_for(h, now) for h in hs}
+        live = [h for h in hs if qs[h] is not None and qs[h] < lim]
+        for old in hs:
+            # Gone: its announces stopped for lim, or no route to it and not
+            # heard at all for lim. (One just heard, its route not there
+            # yet, isn't: that's how a new one starts.)
+            heard_ago = now - discovery._known[old].get("at", now)
+            if old in live or not ((qs[old] is not None and qs[old] >= lim) or (qs[old] is None and heard_ago >= lim)):
+                continue
+            for new in live:
+                if discovery.same_place(discovery._known[old].get("http"), discovery._known[new].get("http")):
+                    discovery._known.pop(old, None)
+                    _retire(old, new)
+                    break
+
+
+def _retire(old, new=None):
+    """A Stump's old identity, gone (discovery: the same Stump set up again
+    under a new one): out of the rooms, the contacts, the names lists and
+    the route table, so its name is free and nothing more is sent to it."""
+    p = _peers.pop(old, None)
+    if p is not None:
+        rrc.system(p["room"], rrc.ev_leave("~" + p["nick"]))
+    rrc.drop_user(old)
+    if old in _reach:
+        _reach.pop(old)
+    rrc.drop_reachable(old)
+    rrc._remote_names.pop(old, None)
+    _lora_marks.pop(old, None)
+    rrc._stumps.discard(old)
+    try:
+        from urns.transport import Transport
+        Transport.path_table.pop(bytes.fromhex(old), None)
+    except Exception:
+        pass
+    print("[rrc_mesh] %s: set up again (%s -> %s); the old one retired"
+          % (p["nick"] if p else "a Stump", old[:8], (new or "?")[:8]))
+
+
 def _take_in_chain_stumps(router):
     """Each cycle: Stumps on the chain become peers in #wifi-mesh, and stay
     while their path is over the chain; other Stumps heard (over LoRa)
     become peers in #lora-mesh. Either way #lora-mesh is shared with them
     (_flush_to_peer)."""
     now = time.time()
+    _tidy_replaced(now)
     for h in list(rrc._stumps):
+        if not _alive(h, now):
+            # No announce has confirmed its route for STUMP_QUIET_S: gone (a
+            # board set up again under a new identity, one switched off).
+            # Not kept alive by its route any more: it leaves after
+            # PEER_TIMEOUT, its name free (1.0.0-beta.60: a route lasts a
+            # day, and kept a dead identity a peer -- and its name -- as long).
+            if h in _reach:
+                _reach.pop(h)
+                rrc.drop_reachable(h)
+            continue
         if not _chain_stump(h):
+            p = _peers.get(h)
+            if p is not None and p["room"] == rrc.CHAIN_ROOM and _other_chain(h):
+                # Placed in #wifi-mesh before its beacon said it's not of this
+                # chain (its first message came through this chain's Stump
+                # with a radio): to #lora-mesh (1.0.0-beta.68).
+                rrc.system(rrc.CHAIN_ROOM, rrc.ev_leave("~" + p["nick"]))
+                p["room"] = p["home_room"] = rrc.MESH_ROOM
+                p["last_sent_id"] = rrc.since(rrc.MESH_ROOM, 0)[-1]["id"] if rrc.since(rrc.MESH_ROOM, 0) else 0
+                rrc.system(rrc.MESH_ROOM, rrc.ev_join("~" + p["nick"]))
+                rrc.touch_user(h, nick=p["nick"], room=rrc.MESH_ROOM)
+                rrc._remote_names.pop(h, None)     # its lists come again, for #lora-mesh
+                _names_soon(h)
             if _has_path(h) or _radio_reachable(h):
-                p = _peers.get(h)
                 if p is None:
                     _get_peer(h, _known_name(router, h))
                 else:
@@ -270,15 +398,22 @@ def _known_name(router, h):
 
 
 def _fix_nick(router, h, p):
-    """A Stump met before its name was known goes by "mesh-xxxx": once its
-    announce gives the name, it goes by that (its lines then show as
-    nick@ThatStump, not nick@mesh-xxxx)."""
-    if not p["nick"].startswith("mesh-"):
-        return
+    """A Stump goes by its name: met before its name was known ("mesh-xxxx"),
+    once its announce gives it; renamed (1.0.0-beta.60), its new one; and
+    given a tag because its name was taken ("LaBuche-k7q2"), the plain
+    name once it's free again (the identity holding it gone). Its lines then show
+    as nick@ThatStump."""
     name = _known_name(router, h)
     if not name:
         return
+    want = rrc.clean_nick(name.strip())[:rrc.MAX_NICK_LEN]
+    if not want or p["nick"] == want:
+        return
+    # Its name with a tag (or a number, from before): the plain name only once it's free.
+    numbered = not p["nick"].startswith("mesh-") and _from_name(p["nick"], want)
     nick = _make_nick(name, h)
+    if numbered and nick != want:
+        return                        # its name still taken: keeps its tag
     if nick and nick != p["nick"]:
         old = p["nick"]
         p["nick"] = nick
@@ -291,6 +426,29 @@ def _fix_nick(router, h, p):
         e = rrc._remote_names.get(h)
         if e is not None:
             e["who"] = nick
+        if h in _reach:
+            _reach[h]["nick"] = nick
+            rrc.set_reachable(h, nick)
+
+
+def _from_name(nick, want):
+    """Is this nick made from that name (itself, with a tag, or with a
+    number as before 1.0.0-beta.60)?"""
+    base = want[:rrc.MAX_NICK_LEN - 2]
+    return rrc.is_tagged_from(nick, want) or (nick.startswith(base) and nick[len(base):].isdigit())
+
+
+def _is_itself(nick, who):
+    """Is this "<nick>" the Stump known here as `who` answering itself? Its
+    nick, or its name as typed, which a Stump puts in its own answers: `who`
+    is made from it (cleaned, cut to MAX_NICK_LEN, maybe tagged), so
+    "LaBuche-Stump-eK0ms" is "LaBuche-Stump-eK" (1.0.0-beta.64). Only a
+    name that isn't a nick itself (too long, or with a space...) is matched
+    that way: a person's nick is already clean, so it can't pass for it."""
+    if nick == who:
+        return True
+    c = rrc.clean_nick(nick)
+    return bool(c) and c != nick and (c == who or _from_name(who, c))
 
 
 def _from_stump(dest_hash_hex, peer, text, router=None, title=""):
@@ -303,20 +461,58 @@ def _from_stump(dest_hash_hex, peer, text, router=None, title=""):
     who = peer["nick"]
     me = (rrc.NODE or {}).get("name") or "?"
     t = rrc.canon((title or "").lstrip("#"))
-    room = t if t in (rrc.MESH_ROOM, rrc.CHAIN_ROOM) else (
-        rrc.CHAIN_ROOM if peer.get("room") == rrc.CHAIN_ROOM else rrc.MESH_ROOM)
+    if t in (rrc.MESH_ROOM, rrc.CHAIN_ROOM):
+        room = t
+    elif t and rrc.clean_room(t):
+        # Another room with a scope (1.0.0-beta.62): only if this Stump
+        # shares it with that one; else its lines aren't for here.
+        import rooms
+        peer["rs"] = True
+        room = t if rooms.shares(t, dest_hash_hex, _room_chain(dest_hash_hex, peer)) else None
+    else:
+        room = rrc.CHAIN_ROOM if peer.get("room") == rrc.CHAIN_ROOM else rrc.MESH_ROOM
     for line in text.split("\n"):
         line = line.strip()
         if not line:
             continue
-        if line.startswith("[NAMES]"):
+        if line.startswith("[ROOM"):
+            _room_ctl(dest_hash_hex, peer, line)
+            continue
+        if room is None and not line.startswith("[DM"):
+            continue
+        if line.startswith("[NAMES"):
             # Who's in that room on that Stump (for /names here); each one
-            # a DM contact as nick@thatstump.
+            # a DM contact as nick@thatstump. A long list comes in parts,
+            # "[NAMES 1/3] ..." (1.0.0-beta.70): shown as they come, and
+            # whoever isn't listed dropped only once the last part is in.
+            # Anything else "[NAMES..." is never shown as a line.
+            end = line.find("]")
+            tag = line[1:end] if end > 0 else ""
+            part = total = 1
+            if tag != "NAMES":
+                try:
+                    part, total = [int(x) for x in tag[6:].split("/")]
+                except Exception:
+                    continue
+                if not tag.startswith("NAMES ") or not 1 <= part <= total <= 99:
+                    continue
             entries = []
-            for n in line[7:].split():
+            for n in line[end + 1:].split():
                 nick, _, ident = n.partition("~")
                 if nick and nick != "-" and "@" not in nick:
                     entries.append((nick, ident[:8] if all(c in "0123456789abcdef" for c in ident) and ident else None))
+            pk = dest_hash_hex + " " + room
+            if part > 1:
+                got = _names_parts_in.get(pk)
+                if got is None or got[0] != part or got[1] != total:
+                    continue           # a part missed: the next list (10 min) is whole
+                entries = got[2] + entries
+            if part < total:
+                _names_parts_in[pk] = (part + 1, total, entries)
+                if len(_names_parts_in) > 32:
+                    _names_parts_in.pop(next(iter(_names_parts_in)))
+            else:
+                _names_parts_in.pop(pk, None)
             rrc.set_remote_names(dest_hash_hex, who, room, entries)
             listed = set()
             for nick, ident in entries[:20]:
@@ -324,6 +520,8 @@ def _from_stump(dest_hash_hex, peer, text, router=None, title=""):
                 if cid:
                     listed.add(cid)
                     _remote[cid].setdefault("rooms", set()).add(room)
+            if part < total:
+                continue
             # Gone from that Stump's list for this room: gone as a contact
             # here too (not an hour later) -- unless that Stump still lists
             # them in its other room (a Stump sends one list per room).
@@ -339,9 +537,10 @@ def _from_stump(dest_hash_hex, peer, text, router=None, title=""):
         if line.startswith("[DM>") and "] <" in line and "> " in line:
             to, rest = line[4:].split("] <", 1)
             nick, body = rest.split("> ", 1)
-            if nick == who:
-                # That Stump itself answering (its BarKeep, a "no one by that
-                # name"): in the thread with the Stump, not "who@who".
+            if _is_itself(nick, who):
+                # That Stump itself answering (its BarKeep, its fserv bot, a
+                # "no one by that name"): in the thread with the Stump, not
+                # "who@who" -- also under its name as typed (kit finding 12).
                 frm = who
             else:
                 _remote_seen(dest_hash_hex, nick, who)
@@ -364,6 +563,8 @@ def _from_stump(dest_hash_hex, peer, text, router=None, title=""):
                 _send_queue.append((router, bytes.fromhex(dest_hash_hex), "\n".join(
                     "[DM>%s] <%s> %s" % (nick, me, l) for l in reply.split("\n") if l.strip())))
             continue
+        if line[:1] in ("<", "*") and _twice_possible(room) and _seen_line(dest_hash_hex + room, line):
+            continue
         if line.startswith("<") and "> " in line:
             nick, body = line[1:].split("> ", 1)
             if nick and " " not in nick:
@@ -377,6 +578,9 @@ def _from_stump(dest_hash_hex, peer, text, router=None, title=""):
         if line[:1] in ("✓", "✗", "✎", "→", "⊖", "⊘", "⧗"):
             continue           # an older Stump's room notices: not chat
         rrc.post(room, who, line, via=dest_hash_hex)
+
+
+_names_parts_in = {}       # "stump room" -> (next part, of, entries so far): a list coming in parts
 
 
 # A DM to this Stump itself: BarKeep's answer to a trigger (!help, !list,
@@ -466,12 +670,19 @@ def _get_peer(dest_hash_hex, display_name, message=None):
         redirect_reason = None
         ident = plugins.service_lookup("identity")
         stump = _chain_stump(dest_hash_hex)
-        if not stump and rrc.is_stump(dest_hash_hex) and not _on_chain(dest_hash_hex, message):
-            # Another Stump, over LoRa: shares #lora-mesh with this one.
+        if not stump and rrc.is_stump(dest_hash_hex) and (not _on_chain(dest_hash_hex, message) or _other_chain(dest_hash_hex)):
+            # Another Stump, over LoRa (or reached through this chain's
+            # Stump with a radio, its beacon saying it's not of this
+            # chain): shares #lora-mesh with this one.
             room, stump = rrc.MESH_ROOM, True
         elif stump or _on_chain(dest_hash_hex, message):
             # Over the chain: #wifi-mesh, not #lora-mesh (which is for LoRa).
             room = rrc.CHAIN_ROOM
+        elif rrc.no_lora():
+            # No LoRa on this Stump nor its chain: an app over the local
+            # network (AutoInterface, TCP) isn't on LoRa, and #lora-mesh
+            # lets no one in -- #main, where the web chat reads it.
+            room = rrc.DEFAULT_ROOM
         elif ident is not None:
             room, allowed, redirect_reason = ident.mesh_landing_room(dest_hash_hex)
             redirected = not allowed
@@ -524,16 +735,30 @@ def _get_peer(dest_hash_hex, display_name, message=None):
     return _peers[dest_hash_hex]
 
 
+def _nick_held(nick, h):
+    """Someone else goes by this nick: in the chat (rrc), or a peer or a
+    contact here -- a quiet peer drops out of the chat's list after a few
+    minutes but still goes by it (1.0.0-beta.60: two Stumps of the same
+    name could both get the plain one)."""
+    if rrc.nick_taken(nick, h):
+        return True
+    low = nick.lower()
+    for k, p in _peers.items():
+        if k != h and p.get("nick", "").lower() == low:
+            return True
+    for k, r in _reach.items():
+        if k != h and r.get("nick", "").lower() == low:
+            return True
+    return False
+
+
 def _make_nick(display_name, dest_hash_hex):
     """Produce a valid, unique-enough nick from an LXMF display name."""
     raw = (display_name or "").strip() or ("mesh-" + dest_hash_hex[:4])
     nick = rrc.clean_nick(raw)[:rrc.MAX_NICK_LEN] or ("mesh-" + dest_hash_hex[:4])
-    base = nick
-    suffix = 1
-    while rrc.nick_taken(nick, dest_hash_hex):
-        nick = (base[: rrc.MAX_NICK_LEN - 2] + str(suffix))
-        suffix += 1
-    return nick
+    # Taken: with a tag from its identity ("LaBuche-k7q2", the same on
+    # every Stump), not a number (1.0.0-beta.60).
+    return rrc.free_nick(nick, dest_hash_hex, _nick_held)
 
 
 # ── Announces: DM reachability only ───────────────────────────────────
@@ -690,6 +915,18 @@ def _lora_notice(client_id, kind, target=None):
 
 
 rrc.LORA_NOTICE[0] = _lora_notice
+def _no_lora_now():
+    """No radio on this Stump nor along its chain, now: the state lora_tick
+    keeps, checked again when it says none (it starts there, and only
+    turns every 5 s: a /join right after boot was refused)."""
+    if _lora["state"] != "none":
+        return False
+    has, _ = _lora_paths()
+    return not has
+
+
+if rrc.LORA_NONE[0] is None:          # (a test sets False: #lora-mesh open)
+    rrc.LORA_NONE[0] = _no_lora_now
 
 
 def _note_stump_beacon(router, app_data, packet):
@@ -738,6 +975,10 @@ def _note_stump_beacon(router, app_data, packet):
         own = router.delivery_destination
         if own is None or lxmf_hash != bytes(own.hash):
             h = lxmf_hash.hex()
+            if answer and h in _peers:
+                _peers[h].pop("rsent", None)    # it forgot the rooms' scopes: told again next pass
+            if answer:
+                _names_soon(h)
             if answer or not rrc.is_stump(h):
                 # A Stump new to this one (or new again, above): answer with
                 # this one's beacon, so it learns this Stump too (over the
@@ -748,6 +989,7 @@ def _note_stump_beacon(router, app_data, packet):
                 except Exception:
                     pass
             rrc.mark_stump(h)
+            _lb_release(h)
         return True
     except Exception:
         return False
@@ -765,6 +1007,8 @@ def on_announce(router, dest, app_data, packet):
         name = router._parse_display_name(app_data) if app_data else None
     except Exception:
         pass
+    if app_data and rrc.app_tag_in(app_data):
+        rrc.mark_app(h)                 # a Stump app says so in its announce
     r = _reach.get(h)
     if r is None:
         # Same nick a full peer would get, so someone who later messages
@@ -893,6 +1137,10 @@ def install_announce_handler(router):
             print("[rrc_mesh] announce error:", e)
     Transport.register_announce_handler(_handler)
     _announce_installed[0] = True
+    try:
+        _lb_install(router)
+    except Exception as e:
+        print("[rrc_mesh] LoRa broadcast not installed:", e)
 
 
 def _prune_reach(now):
@@ -947,6 +1195,64 @@ def _stale_age(message):
         return None
 
 
+# Whether a LoRa sender has answered for its address (1.0.0-beta.71):
+# its last message's signature checked out against the key from its
+# announce. An open node also takes a message it can't check yet (no
+# announce heard: no key), as LXMF clients do -- as chat only: no role
+# (op, mod), not verified for a room's tier, /invite or /whoami, until a
+# message of theirs checks out. And it asks for that sender's announce
+# (a path request), so the next one does. Before, anyone could send as
+# an op's address to a Stump that hadn't heard the op's announce yet.
+_proved = {}              # LXMF hex -> when its last message checked out
+_unproved = {}            # LXMF hex -> when its last message couldn't be checked
+_asked = {}               # LXMF hex -> when its announce was asked for
+ASK_EVERY = 60
+PROOF_MAX = 64
+
+
+def _note_proof(h, message):
+    now = time.time()
+    if getattr(message, "signature_validated", True):
+        _unproved.pop(h, None)
+        _proved[h] = now
+        table = _proved
+    else:
+        _proved.pop(h, None)
+        _unproved[h] = now
+        table = _unproved
+        if now - _asked.get(h, -ASK_EVERY) >= ASK_EVERY:
+            _asked[h] = now
+            if len(_asked) > PROOF_MAX:
+                _asked.pop(min(_asked, key=_asked.get))
+            try:
+                from urns.transport import Transport
+                Transport.request_path(bytes.fromhex(h))
+            except Exception as e:
+                print("[rrc_mesh] couldn't ask for %s's announce: %s" % (h[:8], e))
+    if len(table) > PROOF_MAX:
+        table.pop(min(table, key=table.get))
+
+
+def proved(h):
+    """This LoRa sender's messages check out (this session)."""
+    return str(h) in _proved
+
+
+def unproved(h):
+    """This LoRa sender's last message couldn't be checked (no key yet)."""
+    return str(h) in _unproved
+
+
+def identity_hash(h):
+    """The identity (hex) behind an LXMF address, from its announce; or None."""
+    try:
+        from urns.identity import Identity
+        i = Identity.recall(bytes.fromhex(h))
+        return i.hexhash if i is not None else None
+    except Exception:
+        return None
+
+
 def _strict():
     """True when the node's access mode (stumpid) isn't 'open'."""
     try:
@@ -969,6 +1275,7 @@ def on_message(router, message):
             print("[rrc_mesh] ignored a message from %s: its sender can't be verified yet "
                   "(no announce heard), and this node isn't open" % dest_hash_hex[:8])
             return
+        _note_proof(dest_hash_hex, message)
         # A /msg, /nick or voice note left at a propagation node can reach
         # the chat hours after it was sent; acting on it then would surprise
         # everyone. Tell the sender instead.
@@ -1030,11 +1337,18 @@ def on_message(router, message):
                 title = ""
             if title.startswith("#") or text0.startswith("[DM"):
                 rrc.mark_stump(dest_hash_hex)
+                _lb_release(dest_hash_hex)
                 peer["stump"] = True
-                if peer["room"] != rrc.CHAIN_ROOM:
+                # Of this chain, unless its beacon says otherwise: a LoRa
+                # Stump reached through this chain's Stump with a radio
+                # (1.0.0-beta.68). No beacon yet: of the chain, as before
+                # (a chain's Stump sends #lora-mesh too), moved once its
+                # beacon -- an announce, it comes through the chain -- says.
+                want = rrc.MESH_ROOM if _other_chain(dest_hash_hex) else rrc.CHAIN_ROOM
+                if peer["room"] != want:
                     rrc.system(peer["room"], rrc.ev_leave("~" + peer["nick"]))
-                    peer["room"] = peer["home_room"] = rrc.CHAIN_ROOM
-                    rrc.system(rrc.CHAIN_ROOM, rrc.ev_join("~" + peer["nick"]))
+                    peer["room"] = peer["home_room"] = want
+                    rrc.system(want, rrc.ev_join("~" + peer["nick"]))
                 rrc.touch_user(dest_hash_hex, nick=peer["nick"], room=peer["room"])
         if not peer.get("stump") and not rrc.is_stump(dest_hash_hex):
             # Over the radio too, another Stump shows by what it sends, before
@@ -1045,8 +1359,13 @@ def on_message(router, message):
                 t = message.title_as_string() or ""
             except Exception:
                 t = ""
-            if t in ("#" + rrc.MESH_ROOM, "#" + rrc.CHAIN_ROOM) or text0.startswith("[DM>"):
+            # Also a room's scope ("[ROOM] #bavard wifi 1", titled "#bavard";
+            # it showed in #lora-mesh as said by "mesh-fd92"), and a names
+            # list (1.0.0-beta.70).
+            if (t in ("#" + rrc.MESH_ROOM, "#" + rrc.CHAIN_ROOM) or text0.startswith("[DM>")
+                    or (t.startswith("#") and text0.startswith(("[ROOM", "[NAMES")))):
                 rrc.mark_stump(dest_hash_hex)
+                _lb_release(dest_hash_hex)
                 try:
                     import chain
                     chain.stump_heard()      # and introduce this one back
@@ -1185,10 +1504,26 @@ def _tier_suffix(room):
         return ""
 
 
+BANNED_TELL_S = 600
+_banned_told = {}
+
+
 def _handle(dest_hash_hex, peer, text):
     """Parse text and act on it. Returns (reply_lines, new_room_or_None)."""
     room = peer["room"]
     lang = i18n.get_lang(dest_hash_hex)
+    import mods
+    if not peer.get("stump") and mods.total(dest_hash_hex) and not (
+            text[:1] == "/" and (mods.is_command(text) or text[:9].lower().startswith(("/create ", "/setchan", "/chanreq")))):
+        # Banned from the chat altogether (mods.py): told so at most every
+        # BANNED_TELL_S (each answer is LoRa airtime), nothing else.
+        now = time.time()
+        if now - _banned_told.get(dest_hash_hex, 0) < BANNED_TELL_S:
+            return [], None
+        _banned_told[dest_hash_hex] = now
+        if len(_banned_told) > 64:
+            _banned_told.pop(min(_banned_told, key=_banned_told.get))
+        return ["✗ " + mods.total_refusal(dest_hash_hex, lang)], None
     if text.startswith(ROOM_PREFIX) and not text.startswith("/#"):
         parts = text.split(None, 1)
         candidate = parts[0][1:]   # strip leading #
@@ -1212,6 +1547,10 @@ def _handle(dest_hash_hex, peer, text):
         refused = _tier_refusal(dest_hash_hex, target, lang)
         if refused:
             return [refused], None
+        import mods
+        no = mods.join_refusal(dest_hash_hex, target, lang)
+        if no:
+            return ["✗ " + no], None          # banned or kicked (mods.py)
         rrc.system(room, rrc.ev_leave("~" + nick))
         rrc.system(target, rrc.ev_join("~" + nick))
         return [rrc.moved(target)], target
@@ -1222,19 +1561,24 @@ def _handle(dest_hash_hex, peer, text):
             return [i18n.t("nick_usage", lang)], None
         if new.lower() == nick.lower():
             return [i18n.t("nick_already", lang)], None
-        if rrc.nick_taken(new, dest_hash_hex):
-            return [i18n.t("nick_taken", lang, nick=new)], None
+        said = []
+        if _nick_held(new, dest_hash_hex):
+            want = new
+            new = rrc.free_nick(new, dest_hash_hex, _nick_held)
+            if new.lower() == nick.lower():
+                return [i18n.t("nick_already", lang)], None
+            said = [i18n.t("nick_tagged", lang, nick=want, tagged=new)]
         old = nick
         peer["nick"] = new
         rrc.system(room, rrc.ev_rename("~" + old, "~" + new))
-        return [], None
+        return said, None
 
     if text.lower() == "/rooms":
         return [rrc.rooms_line(r, len(rrc.names_in_room(r)), rrc.topic(r, lang)) + _tier_suffix(r)
                 for r in rrc.room_names()], None
 
     if text.lower() in ("/names", "/who"):
-        names = rrc.names_in_room(room)
+        names = rrc.names_marked(room)
         return [rrc.names_line(room, names)], None
 
     if text.lower() == "/part":
@@ -1376,6 +1720,18 @@ def _take_profiles(message):
 
 def _flush_to_peer(router, dest_hash_hex, peer):
     """Forward any new RRC messages in this peer's room to them."""
+    if not peer.get("stump"):
+        import mods
+        if mods.total(dest_hash_hex):
+            # Banned from the chat altogether: nothing goes to them (their
+            # marks move on, so an unban doesn't send what they missed).
+            m = rrc.since(peer["room"], peer["last_sent_id"])
+            if m:
+                peer["last_sent_id"] = m[-1]["id"]
+            d = rrc.dms_since(dest_hash_hex, peer.get("last_dm_id", 0))
+            if d:
+                peer["last_dm_id"] = d[-1]["id"]
+            return
     room    = peer["room"]
     last_id = peer["last_sent_id"]
     msgs    = rrc.since(room, last_id)
@@ -1391,6 +1747,8 @@ def _flush_to_peer(router, dest_hash_hex, peer):
     # list only who had spoken, so someone quiet on a Stump in the middle
     # was nobody's contact elsewhere.
     names_line = None
+    if _names_due:
+        _names_check(time.time())
     if peer.get("stump") and room == rrc.CHAIN_ROOM:
         roster = " ".join(_room_roster(rrc.CHAIN_ROOM))
         now = time.time()
@@ -1403,6 +1761,7 @@ def _flush_to_peer(router, dest_hash_hex, peer):
         # (_flush_lora_to_stump), whatever room it sits in here; so its
         # room lines don't go a second time below.
         _flush_lora_to_stump(router, dest_hash_hex, peer)
+        _flush_rooms(router, dest_hash_hex, peer)
         if room == rrc.MESH_ROOM:
             if msgs:
                 peer["last_sent_id"] = msgs[-1]["id"]
@@ -1510,13 +1869,21 @@ def _chain_iface(dest_hash_bytes):
     return None
 
 
-def _radio_pieces(lines, limit=RADIO_CHUNK):
+def _radio_pieces(lines, limit=RADIO_CHUNK, parts=False):
     """Lines grouped into texts of at most `limit` bytes; a longer line is
-    cut, each piece keeping its "<nick> " so the other side files it."""
+    cut, each piece keeping its "<nick> " so the other side files it. A
+    long names list is split between whole names: "[NAMES 1/2] ...",
+    "[NAMES 2/2] ..." to a Stump that takes parts (`parts`), else as many
+    whole names as one "[NAMES] ..." holds. (It was cut like any line,
+    mid-name, the rest without its "[NAMES]": the other Stump kept the
+    first piece, and showed the rest as a line in #lora-mesh -- the S3's
+    /names on the kit, once a LoRa Stump had about 10 people.)"""
     out, cur = [], ""
     for line in lines:
         pieces = [line]
-        if len(line.encode()) > limit:
+        if line.startswith("[NAMES] ") and len(line.encode()) > limit:
+            pieces = _names_parts(line[8:].split(), limit, parts)
+        elif len(line.encode()) > limit:
             head = line[:line.index("> ") + 2] if line.startswith("<") and "> " in line else ""
             body, pieces = line[len(head):], []
             step = max(20, (limit - len(head.encode())) // 2)    # utf-8: up to 2+ bytes a char
@@ -1534,18 +1901,73 @@ def _radio_pieces(lines, limit=RADIO_CHUNK):
     return out
 
 
-def _queue_lora(router, dest_hash_hex, lines):
-    """#lora-mesh lines for another Stump: over this Stump's radio when it
-    has one online -- even when Wi-Fi reaches that Stump too, #lora-mesh is
-    the radio's room -- in single packets; without a radio, the usual way
-    (the chain)."""
+def _names_parts(entries, limit, parts):
+    """A names list's entries in lines of at most `limit` bytes, whole
+    names only (1.0.0-beta.70)."""
+    room = limit - len("[NAMES 99/99] ")
+    groups, cur = [], []
+    for e in entries:
+        if len(e.encode()) > room:
+            continue
+        if cur and len(" ".join(cur + [e]).encode()) > room:
+            groups.append(cur)
+            cur = []
+        cur.append(e)
+    if cur or not groups:
+        groups.append(cur or ["-"])
+    if not parts or len(groups) == 1:
+        return ["[NAMES] " + " ".join(groups[0])]
+    n = len(groups)
+    return ["[NAMES %d/%d] %s" % (i + 1, n, " ".join(g)) for i, g in enumerate(groups)]
+
+
+def _parts_capable(h):
+    """Stump h takes a long names list in parts (its beacon's "np")."""
+    try:
+        import discovery
+        v = discovery._known.get(h)
+        c = v.get("caps") if v else None
+        return isinstance(c, dict) and bool(c.get("np"))
+    except Exception:
+        return False
+
+
+def _no_radio(h):
+    """Stump h said in its beacon that it has no radio online. (Not heard
+    yet, or from before the beacon said: not known, so False.)"""
+    try:
+        import discovery
+        v = discovery._known.get(h)
+        c = v.get("caps") if v else None
+        return isinstance(c, dict) and not c.get("rad")
+    except Exception:
+        return False
+
+
+def _queue_lora(router, dest_hash_hex, lines, title=None):
+    """#lora-mesh lines for another Stump. Over the chain's Wi-Fi when the
+    chain reaches it, over this Stump's radio (single packets) only when
+    nothing else does.
+
+    Until 1.0.0-beta.58 they went over the radio whenever this Stump had
+    one, Wi-Fi or not: every line on the air once per Stump of the chain
+    (LoRa airtime, a send each, the Stump held meanwhile), and never
+    heard by a Stump with no radio of its own (a WROVER with no Heltec, a
+    computer): its people could write to #lora-mesh, never read the
+    answers."""
     dest = bytes.fromhex(dest_hash_hex)
-    title = "#" + rrc.MESH_ROOM
-    r = _radio()
-    if r is None:
-        _send_queue.append((router, dest, "\n".join(lines), title))
+    title = title or "#" + rrc.MESH_ROOM
+    chain_if = _chain_iface(dest)
+    r = None if chain_if is not None else _radio()
+    if r is None or _no_radio(dest_hash_hex):
+        text = "\n".join(lines)
+        if chain_if is not None and len((text + title).encode()) <= RADIO_CHUNK:
+            # Short: tied to the chain, or it goes out on every interface.
+            _send_queue.append((router, dest, text, title, None, chain_if))
+        else:
+            _send_queue.append((router, dest, text, title))
         return
-    for text in _radio_pieces(lines):
+    for text in _radio_pieces(lines, parts=_parts_capable(dest_hash_hex)):
         _send_queue.append((router, dest, text, title, None, r))
 
 
@@ -1574,6 +1996,286 @@ def _flush_lora_to_stump(router, dest_hash_hex, peer):
 
 NAMES_EVERY = 600
 
+# A Stump that restarted (or is new): who's here (/names) goes to it next
+# pass, and once more NAMES_AGAIN_S later -- not up to NAMES_EVERY later,
+# which left its /names with only its own people meanwhile. Twice: the
+# first may go before it knows this Stump again (a radio broadcast it
+# can't check yet is dropped), or be lost on the air (1.0.0-beta.64).
+NAMES_AGAIN_S = 30
+_names_due = {}           # Stump LXMF hex -> when to send its names list again
+
+
+def _names_soon(h):
+    _names_resend(h)
+    _names_due[h] = time.time() + NAMES_AGAIN_S
+    if len(_names_due) > 32:
+        _names_due.pop(min(_names_due, key=_names_due.get))
+
+
+def _names_resend(h):
+    p = _peers.get(h)
+    if p is not None:
+        for k in ("lora_roster", "wifi_roster"):
+            p.pop(k, None)
+    _lb["roster"] = None                  # the radio broadcast's list too
+
+
+def _names_check(now):
+    for h in [h for h, t in _names_due.items() if now >= t]:
+        _names_due.pop(h)
+        _names_resend(h)
+
+
+# ── Rooms with a scope (rooms.py, 1.0.0-beta.62) ──
+# Between Stumps whose beacon says "rs": each room's scope, "[ROOM] #room
+# scope n" (to the chain: every scope, the newest n wins; outside it: a
+# LoRa room offered), "[ROOMOK] #room" (shared, both agreed) and
+# "[ROOMNO] #room" (refused), then the room's lines in batches titled
+# "#room": a Wi-Fi room over the chain's Wi-Fi only, a LoRa room the
+# #lora-mesh way (the chain's Wi-Fi where it reaches, else the radio).
+# Plugin bots' lines go too (tagged "Bavard-k7q2", rrc.bot_nick), BarKeep's
+# don't. No [NAMES] for these rooms: airtime.
+ROOM_EVERY = 120              # the scopes again to the chain (Wi-Fi: cheap)
+OFFER_EVERY = 1800            # a LoRa room offered again outside it, until answered
+REFUSED_S = 86400
+CATCH_UP = 5                  # lines a Stump newly sharing a room gets from before
+
+
+_my_chain = [None, -999]      # this Stump's chain id, and when it was read
+
+
+def _my_chain_id():
+    now = time.time()
+    if now - _my_chain[1] > 60:
+        try:
+            import chain
+            _my_chain[0] = chain.chain_id() if chain.settings() else None
+        except Exception:
+            _my_chain[0] = None
+        _my_chain[1] = now
+    return _my_chain[0]
+
+
+def _same_chain_id(h):
+    """Stump h's beacon names this Stump's chain ("ch": its chain id)."""
+    mine = _my_chain_id()
+    if not mine:
+        return False
+    return _chain_says(h) == mine
+
+
+def _says_chain(release):
+    """A beacon from this release says its chain whenever it's in one
+    ("ch", 1.0.0-beta.63): without it, it's in none."""
+    r = str(release or "")
+    if "-beta." in r:
+        try:
+            return int(r.split("-beta.", 1)[1].split("-")[0].split()[0]) >= 63
+        except (ValueError, IndexError):
+            return False
+    return bool(r) and r[0].isdigit() and not r.startswith("0.")     # 1.0.0 and on
+
+
+def _chain_says(h):
+    """What Stump h's beacon says of its chain: its id, "" (in none), or
+    None (no beacon heard, or one too old to say)."""
+    try:
+        import discovery
+        v = discovery._known.get(h)
+        c = v.get("caps") if v else None
+    except Exception:
+        return None
+    if not isinstance(c, dict):
+        return None
+    if c.get("ch"):
+        return str(c["ch"])
+    return "" if _says_chain(c.get("r")) else None
+
+
+def _other_chain(h):
+    """Stump h's beacon says it's in no chain, or in another: a LoRa Stump,
+    however its messages reach this one (1.0.0-beta.68). False when this
+    Stump isn't in a chain, or h's beacon can't say."""
+    mine = _my_chain_id()
+    said = _chain_says(h)
+    return bool(mine) and said is not None and said != mine
+
+
+def _room_chain(h, peer=None):
+    """A Stump of this chain, for the rooms with a scope: its route over
+    the chain now, known as a chain Stump before (#wifi-mesh's peer
+    record keeps that: a route that went over a Heltec's LoRa for a while
+    doesn't make it a stranger), or its beacon naming this chain -- from
+    the first beacon, whatever the route: a Stump first heard over the
+    radio is on the chain at once (1.0.0-beta.63)."""
+    if not rrc.room_exists(rrc.CHAIN_ROOM):
+        return False
+    if _other_chain(h):
+        return False              # its beacon: no chain, or another (1.0.0-beta.68)
+    if _on_chain(h) or _same_chain_id(h):
+        return True
+    p = peer if peer is not None else _peers.get(h)
+    return bool(p) and p.get("home_room") == rrc.CHAIN_ROOM
+
+
+def _twice_possible(room):
+    """A line that can arrive twice (over the radio and over Wi-Fi):
+    #lora-mesh and the LoRa rooms. Elsewhere the same words twice are two
+    lines."""
+    if room == rrc.MESH_ROOM:
+        return True
+    if room == rrc.CHAIN_ROOM or room == rrc.DEFAULT_ROOM:
+        return False
+    try:
+        import rooms
+        return rooms.scope(room) == "lora"
+    except Exception:
+        return False
+
+
+def _rs_capable(h):
+    p = _peers.get(h)
+    if p and p.get("rs"):
+        return True               # it sent us a room's scope or lines: it takes them (its beacon may not be heard yet)
+    try:
+        import discovery
+        v = discovery._known.get(h)
+        c = v.get("caps") if v else None
+        return isinstance(c, dict) and bool(c.get("rs"))
+    except Exception:
+        return False
+
+
+def _room_ctl(h, peer, line):
+    import rooms
+    parts = line.split()
+    if len(parts) < 2:
+        return
+    room = rrc.clean_room(parts[1].lstrip("#"))
+    peer["rs"] = True
+    if not room or room in rooms.builtin():
+        return
+    on = _room_chain(h, peer)
+    if parts[0] == "[ROOM]" and len(parts) >= 4:
+        sc = parts[2]
+        try:
+            n = int(parts[3])
+        except ValueError:
+            return
+        if sc not in rooms.SCOPES:
+            return
+        if on:
+            mine = (rooms.version(room), rooms.scope(room))
+            if (n, sc) > mine:
+                if rooms.set_scope(room, sc, n):
+                    print("[rrc_mesh] #%s is %s now (from %s)" % (room, sc, peer.get("nick")))
+            elif (n, sc) < mine:
+                # It's behind (it was off, or just updated): ours goes to it
+                # on the next pass, not in ROOM_EVERY.
+                peer.setdefault("rsent", {}).pop(room, None)
+        elif sc == "lora":
+            res = rooms.offered(room, h, peer.get("nick"))
+            if res in ("ok", "no"):
+                rooms._answers.append((h, room, res))
+        else:
+            rooms.unshare(room, h)
+    elif parts[0] == "[ROOMOK]" and not on:
+        if rooms.scope(room) == "lora":
+            rooms.share(room, h)
+    elif parts[0] == "[ROOMNO]":
+        peer.setdefault("rno", {})[room] = time.time()
+        rooms.unshare(room, h)
+
+
+def _shared_lines(msgs, skip_nick=None):
+    """A room's lines for another Stump: this Stump's people and plugin
+    bots (not BarKeep, not what came from other Stumps, no notices)."""
+    try:
+        import barkeep
+        keeper = barkeep.BOT_NAME
+    except Exception:
+        keeper = "BarKeep"
+    out = []
+    for m in msgs:
+        if m["nick"] == skip_nick or m["kind"] == "system" or m.get("via") or (m.get("bot") and m["nick"] == keeper):
+            continue
+        nick = m["nick"].replace(" ", "_")
+        out.append(("* " + nick + " " if m["kind"] == "action" else "<" + nick + "> ") + m["body"])
+    return out
+
+
+def _flush_rooms(router, h, peer):
+    """The rooms with a scope, with Stump h: what each one is, then its new lines."""
+    import rooms
+    if not _rs_capable(h):
+        return
+    on = _room_chain(h, peer)
+    now = time.time()
+    sent = peer.setdefault("rsent", {})
+    rno = peer.setdefault("rno", {})
+    cur = peer.setdefault("rcur", {})
+    ctl = []
+    for room, sc in rooms.extra().items():
+        n = rooms.version(room)
+        last = sent.get(room)            # (scope, n, when) last told
+        if on:
+            if last is None or last[:2] != (sc, n) or now - last[2] > ROOM_EVERY:
+                ctl.append("[ROOM] #%s %s %d" % (room, sc, n))
+                sent[room] = (sc, n, now)
+        elif sc == "lora":
+            if rooms.shares(room, h, False) or now - rno.get(room, -REFUSED_S) < REFUSED_S:
+                continue
+            if last is None or last[:2] != (sc, n) or now - last[2] > OFFER_EVERY:
+                ctl.append("[ROOM] #%s lora %d" % (room, n))
+                sent[room] = (sc, n, now)
+        elif last is not None and last[0] == "lora":
+            ctl.append("[ROOM] #%s %s %d" % (room, sc, n))     # no longer shared
+            sent[room] = (sc, n, now)
+    for a in [a for a in rooms._answers if a[0] == h]:
+        rooms._answers.remove(a)
+        ctl.append("[ROOM%s] #%s" % ("OK" if a[2] == "ok" else "NO", a[1]))
+    chain_if = None
+    try:
+        chain_if = _chain_iface(bytes.fromhex(h))
+    except Exception:
+        pass
+    if ctl:
+        if on and chain_if is not None:
+            _send_queue.append((router, bytes.fromhex(h), "\n".join(ctl), "", None, chain_if))
+        elif on:
+            _send_queue.append((router, bytes.fromhex(h), "\n".join(ctl), ""))   # its route, whatever it is now
+        else:
+            _queue_lora(router, h, ctl, "#" + rrc.MESH_ROOM)
+    for room, sc in rooms.extra().items():
+        if sc == "local" or not rrc.room_exists(room):
+            cur.pop(room, None)
+            continue
+        if not rooms.shares(room, h, on):
+            continue                          # (its mark kept: back, it gets what it missed)
+        if room not in cur:
+            # Newly shared with it (it just joined, or was just updated): the
+            # last few lines, so it doesn't start in the middle of a dialogue
+            # -- then on from there.
+            msgs = rrc.since(room, 0)
+            cur[room] = msgs[-CATCH_UP - 1]["id"] if len(msgs) > CATCH_UP else 0
+        msgs = rrc.since(room, cur[room])
+        if not msgs:
+            continue
+        cur[room] = msgs[-1]["id"]
+        lines = _shared_lines(msgs[-POLL_LIMIT:], peer["nick"])
+        if not lines:
+            continue
+        if sc == "wifi":
+            for text in _radio_pieces(lines, 1500):
+                if chain_if is not None:
+                    _send_queue.append((router, bytes.fromhex(h), text, "#" + room, None, chain_if))
+                else:
+                    # A chain Stump whose route went over a Heltec for now:
+                    # its route anyway, rather than lose the line.
+                    _send_queue.append((router, bytes.fromhex(h), text, "#" + room))
+        else:
+            _queue_lora(router, h, lines, "#" + room)
+
 
 def _lora_roster():
     return _room_roster(rrc.MESH_ROOM)
@@ -1596,6 +2298,205 @@ def _room_roster(room):
     return sorted(set(out))[:60]
 
 
+# ── #lora-mesh once for several Stumps over the radio (1.0.0-beta.58) ──
+# To the Stumps this one reaches only over LoRa, a line went once per
+# Stump: N Stumps, N transmissions, N sends. Now, with two or more of them
+# that understand it (their beacon's "lb"), it goes once: a broadcast on
+# the radio (a plain Reticulum packet, one hop, never relayed), signed by
+# this Stump's LXMF identity, which the others know from its announces.
+# Not encrypted: #lora-mesh is a public room, its lines go to anyone who
+# joins it. [b"lb1", sender's LXMF hash, boot, seq, text, signature]; seq
+# rises with each packet and boot changes when the Stump restarts, so a
+# recorded packet played again is ignored. A Stump that hears a line two
+# ways (Wi-Fi and the radio) shows it once (_seen_line).
+LB_APP = ("stump", "lora", "mesh")
+_lb = {"in": None, "out": None, "router": None, "sent": None, "seq": 0, "boot": None,
+       "roster": None, "roster_at": 0, "last": {}}
+
+
+def _lb_install(router):
+    from urns.destination import Destination
+    import os
+    _lb["router"] = router
+    _lb["boot"] = bytes(os.urandom(4))
+    _lb["in"] = Destination(None, Destination.IN, Destination.PLAIN, *LB_APP)
+    _lb["in"].set_packet_callback(_lb_in)
+    _lb["out"] = Destination(None, Destination.OUT, Destination.PLAIN, *LB_APP)
+
+
+def _lb_signed(src, boot, seq, text):
+    return b"lb1" + bytes(src) + bytes(boot) + seq.to_bytes(4, "big") + text.encode()
+
+
+def _lb_capable(h):
+    try:
+        import discovery
+        v = discovery._known.get(h)
+        c = v.get("caps") if v else None
+        return isinstance(c, dict) and bool(c.get("lb"))
+    except Exception:
+        return False
+
+
+def _lb_peers():
+    """The Stumps reached over this Stump's radio only, that understand
+    the broadcast: their #lora-mesh goes in one transmission."""
+    if _lb["out"] is None or _radio() is None:
+        return []
+    out = []
+    for h, p in _peers.items():
+        if not p.get("stump") or not _lb_capable(h) or _no_radio(h):
+            continue
+        try:
+            if _chain_iface(bytes.fromhex(h)) is not None:
+                continue
+        except Exception:
+            continue
+        out.append(h)
+    return out
+
+
+def _flush_lora_broadcast(router):
+    """Each pass: this Stump's own people's new #lora-mesh lines, once on
+    the radio for all the Stumps of _lb_peers(), and their marks moved on
+    (each one's own sends then have nothing left to carry)."""
+    hs = _lb_peers()
+    if len(hs) < 2:
+        _lb["sent"] = None            # one, or none: their own sends, as before
+        return
+    if _lb["sent"] is None:
+        # From where the most advanced left off; the others catch up by
+        # their own sends (any line they'd get twice shows once).
+        _lb["sent"] = max(_peers[h].get("lora_sent_id", 0) for h in hs)
+    start = _lb["sent"]
+    msgs = rrc.since(rrc.MESH_ROOM, start)
+    if len(msgs) > POLL_LIMIT:
+        msgs = msgs[-POLL_LIMIT:]
+    lines = _stump_lines(msgs) if msgs else []
+    roster = " ".join(_lora_roster())
+    now = time.time()
+    if roster != _lb["roster"] or now - _lb["roster_at"] > NAMES_EVERY:
+        _lb["roster"], _lb["roster_at"] = roster, now
+        lines.append("[NAMES] " + (roster or "-"))
+    if msgs:
+        _lb["sent"] = msgs[-1]["id"]
+    for h in hs:
+        p = _peers[h]
+        if p.get("lora_sent_id", 0) >= start:
+            p["lora_sent_id"] = _lora_marks[h] = max(p.get("lora_sent_id", 0), _lb["sent"])
+            p["lora_roster"], p["lora_roster_at"] = _lb["roster"], _lb["roster_at"]
+    if not lines:
+        return
+    r = _radio()
+    for text in _radio_pieces(lines, RADIO_CHUNK - 30, all(_parts_capable(h) for h in hs)):
+        _send_queue.append(("lb", text, r))
+
+
+def _lb_send(item):
+    _, text, iface = item
+    router = _lb["router"]
+    if router is None or _lb["out"] is None:
+        return
+    from urns.packet import Packet
+    from urns import umsgpack
+    src = bytes(router.delivery_destination.hash)
+    _lb["seq"] += 1
+    seq = _lb["seq"]
+    sig = router.identity.sign(_lb_signed(src, _lb["boot"], seq, text))
+    data = umsgpack.packb([b"lb1", src, _lb["boot"], seq, text, sig])
+    Packet(_lb["out"], data, attached_interface=iface, create_receipt=False).send()
+
+
+# Broadcasts from a Stump not known as one yet (its beacon not heard):
+# LXMF hex -> [(when, data)], a few each, for LB_HOLD_S.
+_lb_held = {}
+LB_HOLD_S = 120
+LB_HOLD_EACH = 4
+LB_HOLD_FROM = 8
+
+
+def _lb_hold(h, data):
+    now = time.time()
+    for k in [k for k, v in _lb_held.items() if now - v[-1][0] > LB_HOLD_S]:
+        del _lb_held[k]
+    q = _lb_held.get(h)
+    if q is None:
+        if len(_lb_held) >= LB_HOLD_FROM:
+            _lb_held.pop(min(_lb_held, key=lambda k: _lb_held[k][-1][0]))
+        q = _lb_held[h] = []
+    q.append((now, bytes(data)))
+    del q[:-LB_HOLD_EACH]
+
+
+def _lb_release(h):
+    """Stump h's beacon is in: its broadcasts kept meanwhile, taken now
+    (checked as any: its signature, played once)."""
+    q = _lb_held.pop(h, None)
+    if not q:
+        return
+    now = time.time()
+    for t, data in q:
+        if now - t <= LB_HOLD_S:
+            _lb_in(data, None)
+
+
+def _lb_in(data, packet):
+    """A Stump's #lora-mesh broadcast, heard on the radio."""
+    try:
+        from urns import umsgpack
+        from urns.identity import Identity
+        f = umsgpack.unpackb(bytes(data))
+        if not isinstance(f, (list, tuple)) or len(f) != 6 or f[0] != b"lb1":
+            return
+        src, boot, seq, text, sig = bytes(f[1]), bytes(f[2]), int(f[3]), str(f[4]), bytes(f[5])
+        router = _lb["router"]
+        if router is None or src == bytes(router.delivery_destination.hash):
+            return
+        h = src.hex()
+        if not rrc.is_stump(h):
+            # Only a Stump's (by its beacon). One that just started sends
+            # its first lines before its beacon reaches this Stump: kept a
+            # while, and taken once the beacon says it's a Stump (they were
+            # dropped: its first line after a start never showed on the
+            # other radio Stumps; kit finding 19, 1.0.0-beta.72).
+            _lb_hold(h, data)
+            return
+        ident = Identity.recall(src)
+        if ident is None or not ident.validate(sig, _lb_signed(src, boot, seq, text)):
+            return
+        last = _lb["last"].get(h)
+        if last is not None and last[0] == boot and seq <= last[1]:
+            return                    # played again
+        _lb["last"][h] = (boot, seq)
+        if len(_lb["last"]) > 64:
+            _lb["last"].pop(next(iter(_lb["last"])))
+        p = _peers.get(h)
+        if p is None:
+            p = _get_peer(h, _known_name(router, h))
+        else:
+            p["last_seen"] = time.time()
+        _from_stump(h, p, text, router, "#" + rrc.MESH_ROOM)
+    except Exception as e:
+        print("[rrc_mesh] a LoRa broadcast unreadable:", e)
+
+
+# A #lora-mesh line from another Stump heard twice (over Wi-Fi and over the
+# radio, or a Stump catching up): shown once. (who, line) -> when.
+SEEN_LINE_S = 120
+_seen = {}
+
+
+def _seen_line(h, line):
+    now = time.time()
+    if len(_seen) > 200:
+        for k in [k for k, t in _seen.items() if now - t > SEEN_LINE_S]:
+            del _seen[k]
+    k = h + line
+    t = _seen.get(k)
+    _seen[k] = now
+    return t is not None and now - t < SEEN_LINE_S
+
+
 # ── Poll loop (scheduled as asyncio task) ─────────────────────────────
 
 def _send_item(item):
@@ -1603,6 +2504,9 @@ def _send_item(item):
     room batch, (router, dest, text, title) -- the title names the room
     the batch belongs to, so a client never has to guess (lines queued
     just before a /join could otherwise land under the new room)."""
+    if item[0] == "lb":
+        _lb_send(item)
+        return
     rtr, dest_hash_bytes, text = item[0], item[1], item[2]
     title = item[3] if len(item) > 3 else ""
     fields = item[4] if len(item) > 4 else None
@@ -1616,6 +2520,21 @@ def _send_item(item):
         prime_all_bridges()
     except Exception:
         pass
+    if via is None:
+        # Plugins may reword what goes to a person's app (API 2: mesh_out),
+        # never what goes to another Stump.
+        try:
+            h = dest_hash_bytes.hex()
+            p = _peers.get(h)
+            # Every way this Stump knows another Stump: its peer record
+            # (chain or LoRa), its beacon. Stumps always get the original
+            # lines, whatever packs are on.
+            if not ((p and p.get("stump")) or rrc.is_stump(h)):
+                import plugins
+                if plugins._mesh_out:
+                    text, title = plugins.mesh_out(h, text, title)
+        except Exception as e:
+            print("[rrc_mesh] mesh_out:", e)
     try:
         if via is not None:
             rtr.send_message(dest_hash_bytes, text, title=title, via=via)
@@ -1629,18 +2548,62 @@ def _send_item(item):
         print("[rrc_mesh] send error:", e)
 
 
+_gc_said = [0, 0]
+
+
+def _gc_ms(ms):
+    """How long a memory clean-up takes on this board, said when slow
+    (at most once a minute). Only when memory is low since beta.56
+    (urns/mem.py): on a WROVER one takes about 2 s."""
+    now = time.time()
+    if ms > 300 and now - _gc_said[0] > 60:
+        _gc_said[0] = now
+        try:
+            import gc
+            used = gc.mem_alloc() // 1024
+        except Exception:
+            used = -1
+        print("[mem] a memory clean-up took %d ms (%d KB in use)" % (ms, used))
+    _gc_said[1] = max(_gc_said[1], ms)
+
+
+# Sends per pass of the loop, and a pause between them: each one signs
+# and encrypts without letting anything else run, so a burst of them held
+# the pages and the portal (1.0.0-beta.58). What's left goes next pass, 5 s
+# later; a peer's lines aren't even gathered while QUEUE_HIGH wait (its
+# marks don't move, nothing is lost).
+SENDS_PER_PASS = 8
+SEND_GAP_S = 0.03
+QUEUE_HIGH = 16
+_budget = [SENDS_PER_PASS, 0]     # sends left this pass, whose turn is first
+
+
+async def _drain(what):
+    import uasyncio as asyncio
+    while _send_queue and _budget[0] > 0:
+        _doing(what)
+        _send_item(_send_queue.pop(0))
+        _budget[0] -= 1
+        await asyncio.sleep(SEND_GAP_S)
+
+
 async def poll_loop(router):
     """Drain _send_queue and push pending room messages to subscribed peers."""
     import uasyncio as asyncio
-    import gc
 
     try:
         install_announce_handler(router)
     except Exception as e:
         print("[rrc_mesh] announce handler not installed:", e)
+    try:
+        import rooms
+        rooms.boot()                    # the rooms with a scope, back after a restart
+    except Exception as e:
+        print("[rrc_mesh] rooms not restored:", e)
 
     while True:
         await asyncio.sleep(5)
+        _doing("the chat bridge (mesh sends)")
         try:
             # Primed ONCE per cycle, before whatever sends this cycle is
             # about to make -- not once per individual send, which would
@@ -1658,12 +2621,11 @@ async def poll_loop(router):
             except Exception:
                 pass  # never let a diagnostic aid block real forwarding
 
+            _budget[0] = SENDS_PER_PASS
             while _notices:
                 h, text = _notices.pop(0)
                 _send_queue.append((router, bytes.fromhex(h), text))
-            while _send_queue:
-                _send_item(_send_queue.pop(0))
-                await asyncio.sleep(0)
+            await _drain("the chat bridge: a message out")
 
             # Presence is decided HERE, on one clock, for both tables.
             # Before this, the two disagreed: _prune_peers() only ever
@@ -1677,6 +2639,7 @@ async def poll_loop(router):
             # and exactly as reachable by /msg as they are live on the
             # mesh, no more and no less.
             try:
+                _doing("the chat bridge: the chain's Stumps")
                 _take_in_chain_stumps(router)
             except Exception as e:
                 print("[rrc_mesh] chain peers:", e)
@@ -1698,25 +2661,44 @@ async def poll_loop(router):
                     r["nick"] = peer["nick"]
                     rrc.set_reachable(dest_hash_hex, peer["nick"])
 
+            _doing("the chat bridge: the radio's turn")
             lora_tick(now)
             for h, r in list(_reach.items()):
                 if h not in _peers and not _lora_waits():
+                    _doing("the chat bridge: direct messages for " + (r.get("nick") or h[:8]))
+                    if len(_send_queue) >= QUEUE_HIGH:
+                        break
                     _deliver_reach_dms(router, h, r)
                     # Sent now, same as the room-peer loop below -- left
                     # queued, it waited a whole extra 5-second cycle.
-                    while _send_queue:
-                        _send_item(_send_queue.pop(0))
-                        await asyncio.sleep(0)
+                    await _drain("the chat bridge: a message out")
 
-            for dest_hash_hex, peer in list(_peers.items()):
+            try:
+                _doing("the chat bridge: #lora-mesh on the radio")
+                _flush_lora_broadcast(router)
+                await _drain("the chat bridge: #lora-mesh on the radio")
+            except Exception as e:
+                print("[rrc_mesh] LoRa broadcast:", e)
+            # A different peer first each pass: with QUEUE_HIGH reached,
+            # the ones at the end of the list wait a pass, not forever.
+            order = list(_peers.items())
+            if order:
+                k = _budget[1] % len(order)
+                order = order[k:] + order[:k]
+                _budget[1] += 1
+            for dest_hash_hex, peer in order:
                 if _lora_waits() and not peer.get("stump"):
                     continue        # a LoRa person: their lines wait for the radio (lora_tick)
+                if len(_send_queue) >= QUEUE_HIGH:
+                    break           # the rest next pass, where they left off
+                _doing("the chat bridge: lines for " + (peer.get("nick") or dest_hash_hex[:8]))
                 _flush_to_peer(router, dest_hash_hex, peer)
-                while _send_queue:
-                    _send_item(_send_queue.pop(0))
-                    await asyncio.sleep(0)
+                await _drain("the chat bridge: a message out to " + (peer.get("nick") or dest_hash_hex[:8]))
 
-            gc.collect()
+            _doing("the chat bridge: a memory clean-up")
+            t0 = time.ticks_ms()
+            _gc_collect()
+            _gc_ms(time.ticks_diff(time.ticks_ms(), t0))
 
         except Exception as e:
             print("[rrc_mesh] poll_loop error:", e)

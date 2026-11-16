@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Playwright 1.56 has no Chromium for 26.04 yet (Arborist's test)
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +94,7 @@ jobs:
   # change shows up here. (Their names are required checks on main.)
   reference:
     name: Tests (reference rns ${{ matrix.rns }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Playwright 1.56 has no Chromium for 26.04 yet (Arborist's test)
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -113,6 +113,15 @@ jobs:
         run: pip install pytest cryptography ${{ matrix.pip }}
       - name: urns against them
         run: python -m pytest -v tests/reference
+      - name: The NomadNet pack, browsed by the reference library over a real link
+        run: |
+          pip install pyserial cbor2 nomadnet "git+https://github.com/kc1awv/rrcd@f6d7e9d72bf83c70d7a9373ae8c5edaa052a7bf2"
+          python tests/pc/pc_nomadnet_test.py
+      - name: Found with no setup on a shared network (AutoInterface, two network namespaces)
+        run: sudo "$(which python)" tests/pc/pc_autointerface_test.py
+      - name: "/names in #lora-mesh on the kit bench (a chain with and without a radio, two Stumps on their own), and after a restart"
+        if: matrix.rns == 'latest'
+        run: python tests/pc/pc_lora_names_test.py
 
   # Stump on a computer (docs/PC.md) on the systems people will run it on:
   # a Stump folder made by the Provisioner, started, every page checked.
@@ -145,6 +154,14 @@ jobs:
         run: python tests/pc/rnode_ble_test.py
       - name: "#lora-mesh between Stumps over the radio"
         run: python tests/pc/lora_radio_test.py
+      - name: "#lora-mesh across a chain with radios (Wi-Fi first, once on the radio, No LoRa on mesh)"
+        run: python tests/pc/lora_mesh_test.py
+      - name: Rooms with a scope (/create, /setchan, /chanreq, the chain, LoRa offers)
+        run: python tests/pc/room_scopes_test.py
+      - name: "Stump names: one set up again takes its name back, quiet Stumps expire, renames follow"
+        run: python tests/pc/stump_names_test.py
+
+
       - name: Turning the Stump off from /admin
         run: python tests/pc/pc_power_test.py
       - name: The Stump's settings changed from /admin
@@ -157,3 +174,39 @@ jobs:
         run: python tests/pc/conn_test.py
       - name: The watchdog and the rescue start (a frozen Stump, failed starts)
         run: python tests/pc/watchdog_test.py
+
+  # The same suite on a build with the Stump frozen in, the way a Stump
+  # image has it (image/README.md): the test tree holds only what such a
+  # board has on its filesystem (config.py, main.py, the plugin folders,
+  # web, lib); the Stump runs from the frozen modules.
+  frozen:
+    runs-on: ubuntu-24.04   # Playwright 1.56 has no Chromium for 26.04 yet (Arborist's test)
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Packages
+        run: python3 -m pip install cryptography pyserial mpy-cross==1.28.0.post2
+
+      - name: MicroPython with the Stump frozen in
+        run: sh scripts/build_micropython_frozen.sh ~/micropython-frozen
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Playwright's Chromium (Arborist's test)
+        run: |
+          npm install --no-save --prefix "$HOME/pw" playwright@1.56.0
+          "$HOME/pw/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$HOME/pw/node_modules" >> "$GITHUB_ENV"
+
+      - name: Test suite, the Stump frozen
+        run: |
+          export MICROPYTHON=$HOME/micropython-frozen/micropython
+          export STUMP_FROZEN=1
+          python3 tests/run.py

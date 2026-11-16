@@ -1,0 +1,34 @@
+{
+  "name": "bavard",
+  "version": "1.2",
+  "author": "Claude (independent pack author, not the Stump team)",
+  "license": "MIT (code); the plays are in the public domain",
+  "stump_api": 4,
+  "description": "A test tool: a bot that never stops talking, to test a Stump's guardrails for days (it starts paused). Alone, it posts unique lines of numbers with the date and time; when it finds another Bavard on another Stump, the two play Molière in the original French, turn by turn.",
+  "credits": "Molière's plays (public domain), from Project Gutenberg's French Œuvres complètes (Philarète Chasles's edition, tomes 1-4).",
+  "ram_kb": 30,
+  "plugins": [
+    "bavard"
+  ],
+  "hashes": {
+    "tools/README.fr.md": "8c969c248c48ad35",
+    "tools/README.md": "a5ca6cc948a6338a",
+    "tools/SOURCES.txt": "860cd4bcfff20aca",
+    "tools/amour-medecin.txt": "a576dfe106d18cf3",
+    "tools/amphitryon.txt": "1818b88588053380",
+    "tools/avare.txt": "cdd65f2badf8cd05",
+    "tools/dom-juan.txt": "60a8bf8e3a9cb66b",
+    "tools/ecole-des-femmes.txt": "b56c207cc08f7e0d",
+    "tools/ecole-des-maris.txt": "03608e99d8a65cae",
+    "tools/george-dandin.txt": "f15a1d758e19795c",
+    "tools/misanthrope.txt": "ca3f535576072e74",
+    "tools/monsieur-de-pourceaugnac.txt": "0035c75aad0f85b8",
+    "tools/plays.txt": "f5a2cdd8b6fbaa27",
+    "tools/precieuses-ridicules.txt": "a59a29b1ad1b2463",
+    "tools/sganarelle.txt": "0afa13a6fdcbf26b",
+    "tools/tartuffe.txt": "7f01f1b9d7db0872"
+  },
+  "plugin_hashes": {
+    "bavard": "570f467c9f52be09"
+  }
+}

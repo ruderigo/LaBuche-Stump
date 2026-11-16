@@ -4,7 +4,7 @@ into a Stump, updates it, changes its settings and watches it start, from
 Chrome or Edge, saved on the computer and opened from there -- nothing to
 install, no certificate.
 
-    python3 scripts/build_arborist.py dist/ [--micropython FILE.bin]
+    python3 scripts/build_arborist.py dist/ [--micropython FILE.bin] [--images DIR]
 
 Writes dist/Arborist-<release>.html, holding:
 
@@ -21,12 +21,22 @@ Writes dist/Arborist-<release>.html, holding:
 Packed as one gzip, in base64, inside the page; each file's SHA-256 is
 checked on the board after it's copied.
 
+And the Stump images (1.0.0-beta.58), when they're here: stump-<release>-s3cam.bin
+and stump-<release>-wrover.bin (MicroPython with the Stump frozen in, built
+by the Stump images workflow; --images, or dist/ itself, or build/images/),
+in a block of their own: a new Stump gets the image for its chip, one that
+runs an image with the same partition layout is updated in place. Without
+them the page makes a CAM the earlier way (plain MicroPython, the files).
+
 Also writes dist/Stump-<release>.bundle: that same gzip, byte for byte, as
 a file of its own, for tools that make Stumps the way Arborist does (the
 RK3326 Provisioner). Inside, after gunzip: 4 bytes (little-endian) the
 header's length, the JSON header (release, micropython, micropython_sha256,
 mpy, config_template, default_ssid, and files: [name, offset, length,
-sha256] each), then the files' bytes in order.
+sha256] each), then the files' bytes in order: micropython.bin, the
+board's files as app/<path>, then the Tools page's as sd/tools/<path>
+(since 1.0.0-beta.49; a tool that only wants the board's files takes the
+app/ ones).
 """
 import base64, gzip, hashlib, io, json, os, re, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
@@ -176,17 +186,75 @@ def pack(entries, header):
     return gzip.compress(raw, compresslevel=9, mtime=0)
 
 
-def build(out_dir, mp_path=None):
+def tools_files(tmp):
+    """The Tools page's files, as the Provisioner puts them on a card
+    (install_tools_on_node): [(path on the card, bytes)] -- the Provisioner
+    itself, its README and licence, the firmware zip, the FireFly apps small
+    enough for USB, and each section's READMEs. Arborist's SD card section
+    copies them (since 1.0.0-beta.49)."""
+    out = []
+    for src, dst in ((ROOT / "provisioner.py", "provisioner/provisioner.py"),
+                     (ROOT / "README.md", "provisioner/Stump-README.md"),
+                     (ROOT / "LICENSE", "provisioner/LICENSE")):
+        if src.is_file():
+            out.append(("tools/" + dst, src.read_bytes()))
+    z = Path(tmp) / P.firmware_zip_name(FW)
+    P._build_firmware_zip(z, FW)
+    out.append(("tools/provisioner/" + z.name, z.read_bytes()))
+    payload = FW / "tools_payload"
+    for src, sec in (("provisioner", "provisioner"), ("apps", "firefly")):
+        for f in sorted((payload / src).glob("*")):
+            if not f.is_file():
+                continue
+            readme = f.name.startswith("README") and f.name.endswith(".md")
+            if readme or (src == "apps" and f.stat().st_size <= P.APP_USB_MAX):
+                out.append(("tools/%s/%s" % (sec, f.name), f.read_bytes()))
+    return out
+
+
+IMAGE_KINDS = (("s3cam", 0x0), ("wrover", 0x1000))       # as the Provisioner flashes them
+
+
+def find_images(rel, dirs):
+    """{kind: bytes} for this release's Stump images found in dirs."""
+    found = {}
+    for kind, _ in IMAGE_KINDS:
+        for d in dirs:
+            f = Path(d) / ("stump-%s-%s.bin" % (rel, kind))
+            if f.is_file():
+                data = f.read_bytes()
+                if data[:1] != b"\xe9" or len(data) < 1024 * 1024:
+                    raise SystemExit("%s isn't an ESP32 firmware image (%d bytes)" % (f, len(data)))
+                found[kind] = data
+                break
+    return found
+
+
+def images_blob(rel, found):
+    """The images' block: pack()'s format, each as <kind>.bin, the header
+    with the partition layout's tag (a board that runs an image with
+    another layout is erased, not updated in place) and each offset."""
+    if not found:
+        return b""
+    entries = [(k + ".bin", found[k]) for k, _ in IMAGE_KINDS if k in found]
+    return pack(entries, {"release": rel, "partitions": P.STUMP_IMAGE_PARTITIONS,
+                          "offsets": {k: o for k, o in IMAGE_KINDS if k in found}})
+
+
+def build(out_dir, mp_path=None, image_dirs=None):
     rel = release()
     print("Arborist, %s" % rel)
     with tempfile.TemporaryDirectory() as tmp:
         app, mpy = compiled(board_files(), tmp)
+        tools = tools_files(tmp)
     mp, mp_sha = micropython(mp_path)
     tpl = config_template()
     ssid = re.search(r'^DEFAULT_SSID = "([^"]*)"', (FW / "captive_portal.py").read_text(encoding="utf-8"), re.M).group(1)
-    entries = [("micropython.bin", mp)] + [("app/" + p, d) for p, d in app]
+    entries = [("micropython.bin", mp)] + [("app/" + p, d) for p, d in app] + [("sd/" + p, d) for p, d in tools]
     blob = pack(entries, {"release": rel, "micropython": MICROPYTHON_VERSION, "micropython_sha256": mp_sha,
-                          "mpy": mpy, "config_template": tpl, "default_ssid": ssid})
+                          "mpy": mpy, "config_template": tpl, "default_ssid": ssid,
+                          # removed from a board by an update (1.0.0-beta.74)
+                          "retired": P.retired_files(FW), "builtins": sorted(P._builtin_plugins(FW))})
     esptool = (FW / "tools_payload" / "flasher" / "esptool-bundle.js").read_text(encoding="utf-8")
     m = re.search(r"export\{([^}]*)\}\s*;?\s*$", esptool)
     if not m:
@@ -195,11 +263,16 @@ def build(out_dir, mp_path=None):
     esptool = esptool[:m.start()] + "window.esptool={%s};" % names
     lic = (FW / "tools_payload" / "flasher" / "esptool-js-LICENSE.txt").read_text(encoding="utf-8")
     page = (HERE / "page.html").read_text(encoding="utf-8")
+    dirs = image_dirs if image_dirs is not None else [Path(out_dir), ROOT / "build" / "images"]
+    imgs = find_images(rel, dirs)
+    print("  Stump images: %s" % (", ".join("%s (%d KB)" % (k, len(v) // 1024) for k, v in imgs.items()) or
+                                  "none here (the page makes a CAM with plain MicroPython)"))
     for k, v in (("@@RELEASE@@", rel), ("@@SSID@@", ssid), ("@@MICROPYTHON@@", MICROPYTHON_VERSION),
                  ("/*@@REPL@@*/", (HERE / "repl.js").read_text(encoding="utf-8")),
                  ("/*@@ESPTOOL@@*/", esptool.replace("</script", "<\\/script")),
                  ("@@ESPTOOL_LICENSE@@", lic.replace("&", "&amp;").replace("<", "&lt;")),
-                 ("@@PAYLOAD@@", base64.b64encode(blob).decode())):
+                 ("@@PAYLOAD@@", base64.b64encode(blob).decode()),
+                 ("@@IMAGES@@", base64.b64encode(images_blob(rel, imgs)).decode())):
         if k not in page:
             raise SystemExit("page.html has no %s" % k)
         page = page.replace(k, v)
@@ -219,11 +292,15 @@ def build(out_dir, mp_path=None):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    mp = None
+    mp, imd = None, None
+    if "--images" in a:
+        i = a.index("--images")
+        imd = [a[i + 1]]
+        del a[i:i + 2]
     if "--micropython" in a:
         i = a.index("--micropython")
         mp = a[i + 1]
         del a[i:i + 2]
     if len(a) != 1:
         raise SystemExit(__doc__)
-    build(a[0], mp)
+    build(a[0], mp, imd)

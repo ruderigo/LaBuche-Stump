@@ -8,10 +8,14 @@ name: Release
 #   Stump-<v>.bundle        what Arborist carries, as a file of its own: MicroPython,
 #                           the Stump compiled, the config.py template (for tools
 #                           that make Stumps like Arborist; build_arborist.py)
-#   Arborist-<v>.html       makes and looks after a Stump (a CAM on USB) from
-#                           Chrome or Edge, saved and opened on the computer
-#                           (scripts/build_arborist.py)
+#   Arborist-<v>.html       makes and looks after a Stump (an S3-CAM or a WROVER
+#                           on USB) from Chrome or Edge, saved and opened on the
+#                           computer, the Stump images inside (scripts/build_arborist.py)
 #   <pack>-pack-<v>.zip     each pack
+#   stump-<v>-wrover.bin    the Stump image for an ESP32-WROVER (flash at 0x1000)
+#   stump-<v>-s3cam.bin     the Stump image for an ESP32-S3-CAM (flash at 0x0)
+#                           (MicroPython with the Stump frozen in: image/README.md,
+#                           built by the Stump images workflow)
 #   MANIFEST.json           size and SHA-256 of every file inside every zip
 #   SHA256SUMS              SHA-256 of each release file
 #   SHA256SUMS.rnsig        Ed25519 signature by the release's Reticulum
@@ -37,11 +41,21 @@ permissions:
   attestations: write
 
 jobs:
+  images:
+    uses: ./.github/workflows/images.yml
+
   release:
-    runs-on: ubuntu-latest
+    needs: images
+    runs-on: ubuntu-24.04   # Playwright 1.56 has no Chromium for 26.04 yet (Arborist's test)
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
+      - name: The Stump images (built by the images job)
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.images.outputs.artifact }}
+          path: dist/
 
       - name: Read the version
         id: v
@@ -78,7 +92,7 @@ jobs:
           export MICROPYTHON=$HOME/micropython-f32/micropython
           python3 tests/run.py
 
-      - name: Arborist (Arborist-<version>.html; MicroPython from micropython.org, its SHA-256 checked)
+      - name: Arborist (Arborist-<version>.html; the Stump images from dist/, MicroPython from micropython.org, its SHA-256 checked)
         run: |
           pip install --quiet mpy-cross==1.28.0.post2
           python3 scripts/build_arborist.py dist
@@ -110,8 +124,15 @@ jobs:
       - name: Check every hash
         run: cd dist && sha256sum -c SHA256SUMS
 
+      # A second proof besides our own signature of SHA256SUMS. When
+      # Sigstore's transparency log doesn't answer (a 500 from Rekor stopped
+      # beta.57 twice, with nothing on their status page), the release still
+      # goes out on our signature and its notes say the attestation is
+      # missing; rerunning this job once Sigstore is back adds it.
       - name: Attest build provenance (Sigstore)
+        id: attest
         uses: actions/attest-build-provenance@v2
+        continue-on-error: true
         with:
           subject-path: 'dist/*'
 
@@ -121,12 +142,18 @@ jobs:
           awk -v v="## $V" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
           {
             printf '\n---\n\n**Install:** download `Stump-%s.zip`, unzip it, and run `python3 provisioner.py` inside the folder (see the README).\n\n' "$V"
-            printf '**Verify:**\n\n```\nsha256sum -c SHA256SUMS\ngh attestation verify Stump-%s.zip --repo %s\n' "$V" "$GITHUB_REPOSITORY"
+            printf '**Verify:**\n\n```\nsha256sum -c SHA256SUMS\n'
+            if [ "${{ steps.attest.outcome }}" = "success" ]; then
+              printf 'gh attestation verify Stump-%s.zip --repo %s\n' "$V" "$GITHUB_REPOSITORY"
+            fi
             if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then
               printf 'python3 scripts/sign_release.py verify SHA256SUMS SHA256SUMS.rnsig RELEASE_SIGNING_KEY.txt\n'
             fi
             printf '```\n\nBuilt from %s by [this run](%s/%s/actions/runs/%s). Rebuilding the same commit with `scripts/build_release.py` gives byte-identical files.\n\n' \
               "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            if [ "${{ steps.attest.outcome }}" != "success" ]; then
+              printf '*No Sigstore attestation: their transparency log did not answer when this was built. The files are signed with the release identity (SHA256SUMS.rnsig) all the same.*\n\n'
+            fi
             printf '```\n'; cat dist/SHA256SUMS; printf '```\n'
           } >> notes.md
           cat notes.md

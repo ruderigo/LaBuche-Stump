@@ -26,6 +26,8 @@ PACKS = ROOT / "packs"
 MP = os.environ.get("MICROPYTHON", "micropython")
 TEST_PLUGINS = [HERE / "plugins" / n for n in ("dice", "crashy", "future")]
 PACK_PLUGINS = [PACKS / "tavern-pack" / "tavern", PACKS / "rnfs-pack" / "rnfs"]
+NOMADNET = [PACKS / "nomadnet-pack" / "nomadnet"]
+SIMPLE = [PACKS / "simple-pack" / "simple"]
 
 # name, kind, extra plugin folders
 TESTS = [
@@ -42,6 +44,7 @@ TESTS = [
     ("chain", "chain", []),
     ("chain_config", "assert", []),
     ("chain_failover", "assert", []),
+    ("chain_lan", "assert", []),
     ("json_api", "snapshot", []),
     ("latin1_names", "snapshot", []),
     ("tools_sections", "assert", []),
@@ -51,6 +54,10 @@ TESTS = [
     ("https_voice", "assert", []),
     ("librarian", "assert", []),
     ("mesh_room", "assert", []),
+    ("names_parts", "assert", []),
+    ("lora_proof", "assert", []),
+    ("lb_hold", "assert", []),
+    ("stumpid_safe", "assert", []),
     ("radio_status", "assert", []),
     ("profiles_store", "assert", []),
     ("conn_limits", "assert", []),
@@ -66,6 +73,18 @@ TESTS = [
     ("urns_fuzz", "assert", []),
     ("board_lora", "assert", []),
     ("lora_down", "assert", []),
+    ("address_announce", "assert", []),
+    ("cap_flood", "assert", []),
+    ("lxmf_stamps", "assert", []),
+    ("nomadnet_pack", "assert", NOMADNET),
+    ("wrover_board", "assert", []),
+    ("heltec_connect", "assert", []),
+    ("mem_low", "assert", []),
+    ("simple_pack", "assert", SIMPLE),
+    ("mods_room", "assert", []),
+    ("default_lang", "assert", []),
+    ("mods_more", "assert", []),
+    ("mods_paths", "assert", []),
 ]
 
 _NORM = [
@@ -108,7 +127,32 @@ def tree(extra):
     shutil.copy(HERE / "config.py", d / "fw" / "config.py")
     if MPY_CROSS:
         _compile_tree(d / "fw")
+    if FROZEN:
+        _strip_frozen(d / "fw")
     return d / "fw"
+
+
+# STUMP_FROZEN=1 with MICROPYTHON a build that has the Stump frozen in
+# (image/manifest_check.py): the same tests on what a board running a
+# Stump image has on its filesystem -- config.py, main.py, the plugin
+# folders, web, lib -- and nothing else; the Stump itself runs from the
+# frozen modules (image/README.md).
+FROZEN = os.environ.get("STUMP_FROZEN")
+
+
+def _strip_frozen(fw):
+    sys.path.insert(0, str(ROOT / "image"))
+    import stage
+    for rel in stage.frozen_modules():
+        for p in (fw / rel, (fw / rel).with_suffix(".mpy")):
+            if p.exists():
+                p.unlink()
+    (fw / "stump_image.py").unlink(missing_ok=True)
+    # An empty package folder left on the filesystem would shadow the
+    # frozen package (the filesystem is searched first): gone too.
+    for d in sorted((p for p in fw.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
+        if not any(d.iterdir()):
+            d.rmdir()
 
 
 # MPY_CROSS=/path/to/mpy-cross: the same tests on the firmware compiled
@@ -248,7 +292,7 @@ def main():
     # Needs the cryptography and pyserial packages (CI installs them).
     for name, script in (("pc_rnode_serial", "rnode_serial_test.py"), ("pc_rnode_ble", "rnode_ble_test.py"),
                          ("pc_radio_link", "radio_link_test.py"),
-                         ("pc_lora_radio", "lora_radio_test.py"),
+                         ("pc_lora_radio", "lora_radio_test.py"), ("pc_lora_mesh", "lora_mesh_test.py"), ("pc_stump_names", "stump_names_test.py"), ("pc_room_scopes", "room_scopes_test.py"),
                          ("pc_chain", "pc_chain_test.py"),
                          ("pc_joins_cam", "pc_joins_cam_test.py"), ("pc_two_stumps", "pc_two_stumps_test.py"),
                          ("pc_parent_moves", "pc_parent_moves_test.py"), ("pc_power", "pc_power_test.py"),

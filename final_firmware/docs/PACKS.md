@@ -15,10 +15,16 @@ tavern-pack/
   home/            optional: a home-page section (SD card, HOME_BRANDING.md)
 ```
 
-Two reference packs ship in `packs/`: **tavern** (`!roll`, `!8ball`,
-`!slap`, `!seen`, `!quote`, `!vote`, a flood guard, a theme and a
-persona) and **rnfs** (the Reticulum file system on the Tools page, a
-link spotter and `!shelf`).
+Four packs ship in `packs/`:
+
+- **tavern**: `!roll`, `!8ball`, `!slap`, `!seen`, `!quote`, `!vote`, a
+  flood guard, a theme and a persona.
+- **rnfs**: the Reticulum file system on the Tools page, a link spotter
+  and `!shelf`.
+- **nomadnet** (1.0.0-beta.53): the Stump as a Nomad Network node, so
+  NomadNet and MeshChat users browse its rooms, billboard and files.
+- **simple** (1.0.0-beta.53): plain sentences, on request, for people
+  on LXMF apps that don't know Stumps (Sideband, Columba...).
 
 ## Installing a pack (technicians)
 
@@ -32,7 +38,9 @@ Put the pack, as a folder or a `.zip`, in **`packs/` next to
 - **`--upload-app PORT`** offers the packs it finds after the upload
   (their settings keep their defaults).
 - **`--install-pack PORT packs/tavern-pack`** adds one to a node that's
-  already set up.
+  already set up; on a computer Stump, give its folder instead of a port.
+- **On a computer** (`python3 provisioner.py --pc`), an update offers
+  every pack the Stump doesn't have yet.
 
 Then restart the node.
 
@@ -135,7 +143,7 @@ and lists any calls that would hold the node. Run it after every
 change. To publish, zip the folder (the folder itself at the top of the
 zip) as `tavern-pack-1.0.zip`.
 
-For now packs live in `packs/` in the LaBuche-Stump repository; the
+For now packs live in `packs/` in the SandBox_Stump_On repository; the
 Stump team reviews what's listed there. Signed packs can come later —
 the node already has Ed25519 through Reticulum, so a pack could be
 signed with its author's Reticulum identity.

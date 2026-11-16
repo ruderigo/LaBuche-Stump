@@ -8,6 +8,7 @@ version -- captive_portal, barkeep, and fserv are wired in below. No
 patch scripts needed; this file can be dropped onto the device as-is.
 """
 
+from urns.mem import collect as _gc_collect
 from config import WIFI_SSID, WIFI_PASS, NODE_NAME, DEBUG, CONFIG
 try:
     from config import SSID_INCLUDE_IP
@@ -34,7 +35,7 @@ except ImportError:
 STUMP_VERSION = "Beta A"
 # The exact release (a git tag "v" + this, built and signed by
 # .github/workflows/release.yml, which refuses a tag that doesn't match).
-STUMP_RELEASE = "1.0.0-beta.48"
+STUMP_RELEASE = "1.0.0-beta.74"
 
 # Node-type beacon: a second destination on this node's own identity,
 # aspect "stump.node", so clients can tell a Stump from a person without
@@ -49,7 +50,14 @@ except ImportError:
     STUMP_ANNOUNCE_INTERVAL = 1800
 
 import gc
-gc.collect()
+_gc_collect()
+try:
+    from urns import mem as _mem
+    _mem.report("at boot")
+    if _mem.headroom(2):
+        _mem.report("with room to work in")
+except Exception as _e:
+    print("[mem] no headroom added:", _e)
 
 # ---- Peripherals ----
 import peripherals.adc_reader as adc_reader
@@ -57,7 +65,7 @@ adc_reader.init_battery(CONFIG)
 
 active_peripherals = [adc_reader]
 
-gc.collect()
+_gc_collect()
 
 # ---- Echo reply ----
 ECHO_REPLY = False   # superseded by rrc_mesh; kept so the old path is explicit
@@ -75,7 +83,7 @@ async def _send_msg(router, dest_hash, body):
             print("[Error] Unknown identity: " + dest_hash.hex()[:8])
     except Exception as e:
         print("[Error] Send failed: " + str(e))
-    gc.collect()
+    _gc_collect()
 
 
 async def serial_input_loop(router):
@@ -144,6 +152,23 @@ async def serial_input_loop(router):
         await asyncio.sleep(0.05)
 
 
+def _wifi_why(network, wlan):
+    """Why the Wi-Fi wasn't joined, as the chip says (said on the USB:
+    Arborist reads it after a setup, 1.0.0-beta.60)."""
+    try:
+        st = wlan.status()
+    except Exception:
+        return ""
+    for name, why in (("STAT_WRONG_PASSWORD", "the password is wrong"),
+                      ("STAT_NO_AP_FOUND", "the network wasn't found (this board only sees 2.4 GHz Wi-Fi)"),
+                      ("STAT_ASSOC_FAIL", "the router refused it"),
+                      ("STAT_HANDSHAKE_TIMEOUT", "no answer to the password (is it right?)"),
+                      ("STAT_BEACON_TIMEOUT", "the network went out of reach")):
+        if st == getattr(network, name, None):
+            return ": " + why
+    return ""
+
+
 def connect_wifi(ssid, password, timeout=15):
     import sys
     import network
@@ -167,7 +192,7 @@ def connect_wifi(ssid, password, timeout=15):
         start = time.time()
         while not wlan.isconnected():
             if time.time() - start > timeout:
-                raise RuntimeError("WiFi connection timed out")
+                raise RuntimeError("WiFi connection timed out" + _wifi_why(network, wlan))
             time.sleep(0.5)
 
     if platform == "esp32":
@@ -257,7 +282,7 @@ def setup_node(rns, node_name):
                 rrc_mesh.on_message(router, message)
             except Exception as e:
                 print("[rrc_mesh] inbound failed:", e)
-        gc.collect()
+        _gc_collect()
 
     def on_announce(destination_hash, display_name):
         if DEBUG >= 1:
@@ -312,7 +337,23 @@ def main():
     import chain
     CHAIN = None if RESCUE else chain.settings()
     chain_sta_ip = chain_parent_ip = None
-    if CHAIN and CHAIN["uplink_ssid"]:
+    if CHAIN and chain.over_lan(CHAIN):
+        # A member over the home Wi-Fi (CHAIN_PARENT_IP): it joins WIFI_SSID
+        # like a Stump on its own (its home address, the clock, internet)
+        # and links to the first Stump there, as a computer Stump does.
+        try:
+            import network
+            network.WLAN(network.STA_IF).active(True)
+            network.WLAN(network.STA_IF).config(reconnects=-1)   # the chip keeps trying by itself
+        except Exception:
+            pass
+        try:
+            ip = connect_wifi(WIFI_SSID, WIFI_PASS)
+            chain_sta_ip, chain_parent_ip = chain.note_lan_uplink(CHAIN, ip)
+        except Exception as e:
+            print("[chain] the router (%s) isn't joined yet (%s): it keeps trying; nothing else is joined"
+                  % (WIFI_SSID, e))
+    elif CHAIN and CHAIN["uplink_ssid"]:
         try:
             chain_sta_ip, chain_parent_ip = chain.connect_uplink(CHAIN)
         except Exception as e:
@@ -347,7 +388,7 @@ def main():
     # broadcast in the network name any more.
     ap_ip = captive_portal.setup_ap(
         SSID_NAME, include_ip=SSID_INCLUDE_IP,
-        ap_ip=chain.ap_ip(CHAIN) if CHAIN else None,
+        ap_ip=chain.ap_ip(CHAIN) if (CHAIN or not RESCUE) else None,     # its number, in a chain or not (rescue: the default)
         # The root sets the chain's channel; a member's access point
         # follows its uplink's channel whatever it's told.
         channel=CHAIN["channel"] if CHAIN and chain.is_root(CHAIN) else None)
@@ -374,7 +415,7 @@ def main():
     # stranded on flash and replaced by an empty SD-backed board.
     import billboard as _bb
     _bb.migrate_to_sd()
-    gc.collect()
+    _gc_collect()
 
     from urns import Reticulum
     from urns.log import LOG_NONE, LOG_NOTICE, LOG_DEBUG
@@ -420,12 +461,21 @@ def main():
     # session and the LXMF address are the same node.
     try:
         import rrc
-        rrc.NODE = {"name": NODE_NAME, "lxmf": dest.hexhash}
+        import webtext
+        # "key": the identity's public key (X25519 then Ed25519, 64 bytes),
+        # base64url: /address's QR code carries it, so an app can check it
+        # against the address and reach this Stump without an announce.
+        rrc.NODE = {"name": NODE_NAME, "lxmf": dest.hexhash, "key": webtext.b64url(rns.identity.get_public_key())}
         rrc.NODE_IDENTITY[0] = rns.identity          # signs its half of /hello
         rrc.NODE_INFO = {"version": STUMP_VERSION, "release": STUMP_RELEASE}
     except Exception:
         pass
-    gc.collect()
+    try:
+        import plugins
+        plugins.network_ready(rns.identity)      # plugins' own destinations (API 2)
+    except Exception as e:
+        print("[plugin] network not ready for plugins:", e)
+    _gc_collect()
 
     # Radio settings saved from /admin override config.py's bridge entry,
     # written in before the interfaces exist so the Heltec's very first
@@ -445,6 +495,18 @@ def main():
                                         ", channel %d" % CHAIN["channel"] if CHAIN["channel"] and chain.is_root(CHAIN) else "",
                                         " and on %s (the Wi-Fi it joined)" % chain._state["lan_ip"]
                                         if chain._state["lan_ip"] else ""))
+    # A computer Stump also finds, and is found by, Reticulum apps on its
+    # networks with no setup (NomadNet, Sideband, MeshChat: their default
+    # AutoInterface). /admin -> This computer switches it off. A board
+    # can't (IPv4-only sockets).
+    try:
+        import settings as _settings
+        import config as _cfg
+        if not RESCUE and _settings.on_computer() and getattr(_cfg, "LOCAL_DISCOVERY", True):
+            rns.config["interfaces"] = list(rns.config.get("interfaces", [])) + \
+                [{"type": "AutoInterface", "name": "Local network", "enabled": True}]
+    except Exception as e:
+        print("[auto] not added:", e)
     rns.setup_interfaces()
     # Who may be in #lora-mesh follows the access mode, like every room
     # (stumpid: open, hybrid, mandatory). LORA_MESH_LOCKED = True in
@@ -463,23 +525,26 @@ def main():
         chain.attach(rns)
         import rrc as _rrc
         _rrc.open_chain_room()     # #wifi-mesh: the other Stumps of the chain
-    gc.collect()
+    _gc_collect()
 
     if DEBUG >= 1:
         print("LXMF address:", dest.hexhash)
         print("Free memory:", gc.mem_free(), "bytes")
         print("Running... (Ctrl+C to stop)")
 
+    import announcer          # the interval (/admin, live) and "Announce now"
+
     async def initial_announce():
         await asyncio.sleep(0.5)
         try:
             router.announce()
+            announcer.done()
             if DEBUG >= 1:
                 print("Announced as:", NODE_NAME)
         except Exception as e:
             if DEBUG >= 2:
                 print("Initial announce error:", e)
-        gc.collect()
+        _gc_collect()
 
     try:
         beacon = make_stump_beacon(rns.identity, dest, NODE_NAME)
@@ -509,7 +574,7 @@ def main():
                     propagation.announce()
             except Exception as e:
                 print("[pn] announce error:", e)
-            gc.collect()
+            _gc_collect()
             await asyncio.sleep(STUMP_ANNOUNCE_INTERVAL)
 
     async def beacon_loop():
@@ -531,7 +596,7 @@ def main():
             except Exception as e:
                 if DEBUG >= 2:
                     print("Beacon announce error:", e)
-            gc.collect()
+            _gc_collect()
             # Until the next beacon -- or sooner, when a new chain link
             # comes up: the Stump at the other end has to hear this
             # beacon (and the LXMF announce) to put us in #wifi-mesh.
@@ -554,7 +619,17 @@ def main():
 
     async def reannounce_loop():
         while True:
-            await asyncio.sleep(REANNOUNCE_INTERVAL)
+            # Every announcer.every() seconds (set live from /admin), or at
+            # once when /admin asks ("Announce now"), counted a second at a
+            # time -- no wall clock needed.
+            waited, manual = 0, False
+            while waited < announcer.every():
+                await asyncio.sleep(1)
+                announcer.tick()
+                waited += 1
+                if announcer.take():
+                    manual = True
+                    break
             # router.announce() is fully synchronous -- confirmed zero
             # yield points anywhere in its call chain -- so this freezes
             # the entire event loop, including the Heltec bridge's own
@@ -579,17 +654,38 @@ def main():
                 pass  # never let a diagnostic aid block the actual announce
             try:
                 router.announce()
-                if DEBUG >= 2:
+                announcer.done()
+                if manual:
+                    print("[announce] on demand (/admin): LXMF address", dest.hexhash)
+                elif DEBUG >= 2:
                     print("[Re-announced]")
             except Exception as e:
                 if DEBUG >= 2:
                     print("Re-announce error:", e)
-            gc.collect()
+            if manual and beacon is not None:
+                # The Stump beacon too, so the other Stumps learn its name
+                # at once (its own cycle is half an hour).
+                await asyncio.sleep(2)
+                try:
+                    beacon.announce(app_data=stump_beacon_data(dest, NODE_NAME))
+                except Exception as e:
+                    print("[announce] beacon:", e)
+            _gc_collect()
 
     _original_run = rns.run
 
     async def run_with_reannounce():
         asyncio.create_task(keepalive.loop())
+        # LXMF stamps (opt-in, /admin): tickets kept on the board, the
+        # stamp maker idle unless a contact asks for one.
+        try:
+            from urns import lxmf as _lx
+            import config as _cfg
+            _lx.STAMPS[0] = bool(getattr(_cfg, "LXMF_STAMPS", False))
+            router.load_tickets("lxmf_tickets.bin")
+            asyncio.create_task(router.stamp_loop())
+        except Exception as e:
+            print("[stamps] not started:", e)
         asyncio.create_task(initial_announce())
         asyncio.create_task(reannounce_loop())
         if beacon is not None:
