@@ -2189,7 +2189,13 @@ def address_link(node):
     addr, key = node.get("lxmf") or "", node.get("key") or ""
     if not key:
         return addr
-    return "lxmf://" + addr + "?stump=" + _url_encode(node.get("name") or "") + "&key=" + key
+    # "r": its release, as its beacon's "r" (1.0.0-beta.79, asked by the
+    # FireFly team): an app knows before any beacon whether it can skip
+    # /auth over LoRa (beta.71+). A hint only: the signed beacon has the
+    # last word.
+    rel = node.get("release") or (rrc.NODE_INFO or {}).get("release") or ""
+    return ("lxmf://" + addr + "?stump=" + _url_encode(node.get("name") or "") + "&key=" + key
+            + ("&r=" + _url_encode(rel) if rel else ""))
 
 
 def _render_address_page(lang):
@@ -2996,7 +3002,10 @@ async def _r_get_node_json(reader, writer, method, path, headers, ip, identifier
     # Who this node is, for discovery: answers without touching
     # the chat (polling /rrc/poll joins you to a room).
     import chain
-    info = {"name": rrc.NODE.get("name"), "lxmf": rrc.NODE.get("lxmf")}
+    # Its name from its settings until the node has set it (1.0.0-beta.81:
+    # a Stump still starting answered "name": null, shown as "null").
+    import config
+    info = {"name": rrc.NODE.get("name") or getattr(config, "NODE_NAME", "") or "Stump", "lxmf": rrc.NODE.get("lxmf")}
     info.update(rrc.NODE_INFO)
     info["ap_ip"] = chain.ap_ip()
     info["proto"] = chain.PROTO        # the chain protocol (chain.py)

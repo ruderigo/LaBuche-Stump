@@ -28,6 +28,8 @@ TEST_PLUGINS = [HERE / "plugins" / n for n in ("dice", "crashy", "future")]
 PACK_PLUGINS = [PACKS / "tavern-pack" / "tavern", PACKS / "rnfs-pack" / "rnfs"]
 NOMADNET = [PACKS / "nomadnet-pack" / "nomadnet"]
 SIMPLE = [PACKS / "simple-pack" / "simple"]
+METER = [PACKS / "meter-pack" / "meter"]
+MARCOPOLO = [PACKS / "marcopolo-pack" / "marcopolo"]
 
 # name, kind, extra plugin folders
 TESTS = [
@@ -58,6 +60,10 @@ TESTS = [
     ("lora_proof", "assert", []),
     ("lb_hold", "assert", []),
     ("stumpid_safe", "assert", []),
+    ("mesh_still_here", "assert", []),
+    ("path_fallback", "assert", []),
+    ("announce_cache", "assert", []),
+    ("announce_stamp", "assert", []),
     ("radio_status", "assert", []),
     ("profiles_store", "assert", []),
     ("conn_limits", "assert", []),
@@ -76,11 +82,16 @@ TESTS = [
     ("address_announce", "assert", []),
     ("cap_flood", "assert", []),
     ("lxmf_stamps", "assert", []),
+    ("lxmf_router", "assert", []),
+    ("ztext", "assert", []),
     ("nomadnet_pack", "assert", NOMADNET),
     ("wrover_board", "assert", []),
     ("heltec_connect", "assert", []),
     ("mem_low", "assert", []),
     ("simple_pack", "assert", SIMPLE),
+    ("meter_pack", "assert", METER),
+    ("unix_ts", "assert", []),
+    ("marcopolo_pack", "assert", MARCOPOLO),
     ("mods_room", "assert", []),
     ("default_lang", "assert", []),
     ("mods_more", "assert", []),
@@ -296,10 +307,10 @@ def main():
                          ("pc_chain", "pc_chain_test.py"),
                          ("pc_joins_cam", "pc_joins_cam_test.py"), ("pc_two_stumps", "pc_two_stumps_test.py"),
                          ("pc_parent_moves", "pc_parent_moves_test.py"), ("pc_power", "pc_power_test.py"),
-                         ("pc_settings", "settings_test.py"),
+                         ("pc_settings", "settings_test.py"), ("pc_stump_os", "stump_os_test.py"), ("pc_stump_update", "stump_update_test.py"),
                          ("pc_discovery", "discovery_test.py"), ("pc_storage", "storage_test.py"),
                          ("pc_conn", "conn_test.py"), ("pc_watchdog", "watchdog_test.py"),
-                         ("pc_radio_only", "pc_radio_only_test.py"), ("pc_chain_radio", "pc_chain_radio_test.py"),
+                         ("pc_radio_only", "pc_radio_only_test.py"), ("pc_chain_radio", "pc_chain_radio_test.py"), ("pc_lora_client_chain", "pc_lora_client_chain_test.py"),
                          ("pc_three_stumps", "pc_three_stumps_test.py")):
         if only and name not in only:
             continue

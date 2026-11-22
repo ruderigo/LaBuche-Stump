@@ -412,7 +412,7 @@ same link) holds a link, so an app knows at once it's a Stump, with no
 beacon to wait for:
 
 ```
-lxmf://<address>?stump=<name>&key=<public key>
+lxmf://<address>?stump=<name>&key=<public key>&r=<release>
 ```
 
 - `<address>`: the 32 lowercase hex characters of its `lxmf.delivery`
@@ -423,6 +423,13 @@ lxmf://<address>?stump=<name>&key=<public key>
 - `key=`: its identity's public key, 64 bytes (the X25519 key, then the
   Ed25519 key, as in a Reticulum announce), base64url with no padding:
   86 characters.
+- `r=` (since 1.0.0-beta.79): its release, percent-encoded, the same
+  string its beacon carries in `r` (`1.0.0-beta.79`). An app knows on
+  the first visit, before any beacon, whether the Stump takes a LoRa
+  message's signature as its proof (beta.71+: no `/auth`). A hint only:
+  anyone can print a code, and the key proves the address, not the
+  release; the signed beacon has the last word. Absent on older Stumps;
+  apps that don't know it ignore it.
 
 **Check the key before trusting the link** (anyone can print a QR code):
 `identity_hash = SHA-256(key)[:16]`, then `SHA-256(SHA-256("lxmf.delivery")[:10]
@@ -430,9 +437,9 @@ lxmf://<address>?stump=<name>&key=<public key>
 reach the Stump with that key at once, before any announce arrives. If
 it doesn't, drop the link. A link without `stump=` is someone else's to
 define; one without `key=` is just an address to wait for. The link is
-about 145 characters (a version 8 QR code at error correction M for a
-name of up to 15 plain letters; longer or accented names, version 9 to
-12). A Stump that hasn't got its key yet shows the plain address.
+about 165 characters with its release (a version 9 QR code at error
+correction M for a name of up to 20 plain letters; longer or accented
+names, version 10 to 12). A Stump that hasn't got its key yet shows the plain address.
 
 Since 1.0.0-beta.53 the page has a second code, behind a *FireFly* /
 *Columba* switch, for apps that don't know Stumps: Columba's contact
@@ -519,6 +526,71 @@ without a ticket, a computer Stump makes the stamp by proof of work (up
 to cost 20, a second at 8, minutes at 16), a board can't and sends the
 message without one. The Stump itself never requires stamps: send it
 messages as usual. Its announce says cost `None`.
+
+## Packed text: more in each packet (since 1.0.0-beta.82)
+
+One LoRa packet holds 295 bytes of LXMF content, and the rest of its
+500 is spent before the first letter (addresses, the signature, the
+encryption). So the way to send less is to fit more in each: a Stump
+and an app that both say they can, write a message's content packed, in
+about 60% of its bytes for ordinary chat and a sixth for a `/help`
+reply. A batch of room lines that took two packets takes one; a reply
+that needed a link and several round trips is one packet.
+
+**Saying you read it**: a **fifth item** in your LXMF announce's app
+data, after the app tag:
+
+```
+[display_name, stamp_cost, supported_functionality, "stump:firefly/0.6", {"z": 1}]
+```
+
+A Stump's own LXMF announce carries it too (`null` where the app tag
+would be). Upstream LXMF reads the first three items. Each side packs
+only for an address whose latest announce says `z`; everyone else gets
+plain text, exactly as before, so nothing changes for Sideband,
+MeshChat or an older FireFly.
+
+**The format** (version 1; `urns/ztext.py`; its header
+says the same). A content whose first byte is
+
+- `0xFF` is packed: the rest is the body of one DEFLATE block
+  (RFC 1951);
+- `0xFE` is the rest as it stands (for a content that itself starts
+  with `0xFE` or `0xFF`; no UTF-8 text does);
+- anything else is plain.
+
+The block is a final dynamic-Huffman block whose header is never sent:
+it's a constant (`_HEAD`), with codes made for chat in French, English
+and Spanish. Before it comes a preset dictionary (`_DICT`: the Stump's
+replies, common words, the tokens of its lines). So reading takes no
+code of your own, any inflate does it:
+
+```python
+import zlib
+n = len(DICT)
+stored = bytes((0, n & 255, n >> 8, ~n & 255, (~n >> 8) & 255)) + DICT   # a stored block
+d = zlib.decompressobj(-15)
+text = d.decompress(stored + HEAD + content[1:], n + 2049)[n:]           # at most 2048 bytes
+assert d.eof
+```
+
+Writing is a greedy LZ77 over `DICT + text` with the fixed codes
+(`ztext._deflate`, 80 lines); copy the file, it runs on CPython and
+MicroPython. Rules: pack only when shorter (a short line, or anything
+that isn't text, goes plain); never more than 2048 bytes of text (more
+goes over a link anyway); a packed content that can't be read is
+treated as binary. The message's id and signature are those of the
+content as sent. The LXMF title and fields are not packed.
+
+`DICT`, `HEAD` and the two code tables never change: a different
+dictionary would be another first byte, announced as `{"z": 2}`.
+
+Between Stumps over the radio the same packing carries `#lora-mesh`:
+their pieces are sized as sent, and the broadcast for several Stumps
+(`lb1`) goes as `lb2`, its text packed, when all of them read it.
+
+To turn it off on a Stump: `LXMF_PACKED_TEXT = False` in config.py
+(nothing said in its announce, nothing packed, nothing unpacked).
 
 ## HTTPS
 
@@ -909,9 +981,18 @@ are fixed encryption and LXMF overhead.
   (or `#main` if a tiered `#lora-mesh` redirects you), and room traffic is
   pushed to you as well.
 
-Participation lasts `MESH_PEER_TIMEOUT` (default 300 s) after your last
-message; DM reachability lasts `MESH_ANNOUNCE_TIMEOUT` (default 3600 s)
-after your last announce, so announce more often than that. Moving
+Participation lasts `MESH_PEER_TIMEOUT` (default 300 s) after you were
+last heard; DM reachability lasts `MESH_ANNOUNCE_TIMEOUT` (default 3600 s)
+after your last announce, so announce more often than that. Since
+1.0.0-beta.79, "heard" for participation is any of: a message of yours,
+**the delivery proof your LXMF sends back for a line the Stump pushed
+you** (it does anyway), or an announce of yours. So an app that's
+listening stays in its room while the room talks, without sending
+anything for it: **no keepalive needed** (it would only spend airtime).
+In a room gone quiet, you're kept by your announces, if they come more
+often than every 5 minutes; otherwise you leave after 5 minutes, and if
+you come back within an hour (any message), you're put back in the room
+you were in (if you may still be there), not in `#lora-mesh`. Moving
 between the two never duplicates or drops a DM. Only LXMF delivery
 announces count — node, propagation and other announces are ignored.
 

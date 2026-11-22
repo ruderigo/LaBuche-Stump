@@ -34,6 +34,8 @@ _TIME_FLOOR = 1704067200       # 2024-01-01 UTC
 _PATH_APP_NAME = "rnstransport"     # well-known: "rnstransport.path.request"
 _PATH_REQUEST_TIMEOUT = 15          # seconds before a waiting send gives up
 _PATH_REREQUEST_INTERVAL = 5        # seconds between re-requests while waiting
+_PATH_SLOW_AFTER = 15                # ... then, for a longer wait (an LXMF reply: up to 3 min,
+_PATH_SLOW_INTERVAL = 30             # 1.0.0-beta.85), every 30 s: the radio's airtime
 
 # Transport types (module-level for import compatibility)
 BROADCAST  = const.TRANSPORT_BROADCAST
@@ -56,6 +58,14 @@ class Transport:
     packet_hashlist = set()       # current dedup window (reference RNS shape)
     packet_hashlist_prev = set()  # previous window, rotated in when current fills
     receipts = []
+    # Routes that don't deliver (1.0.0-beta.80): a computer Stump kept a
+    # 1-hop path to a FireFly over the home Wi-Fi (Local network) that the
+    # phone didn't answer on, while the FireFly's LoRa announces (2 hops,
+    # through the chain) were turned down as worse: every reply lost.
+    # avoid: dest -> {interface name: until}; heard_on: dest -> {interface
+    # name: when an announce of it last came in on it}.
+    avoid = {}
+    heard_on = {}
     announce_table = {}
     destination_table = {}
     path_table = {}          # dest_hash -> transport_id (Phase 0); rich entry in Phase 1
@@ -65,6 +75,7 @@ class Transport:
     reverse_table = {}          # truncated_pkt_hash -> [recv_if, outbound_if, ts]
     link_table = {}             # link_id -> [ts, next_hop, nh_if, rem_hops, recv_if, hops, dest, validated, proof_tmo]
     packet_cache = {}           # announce_hash -> raw announce bytes (for path-request answers)
+    _cache_order = []           # its hashes, oldest first (a MicroPython dict keeps no order)
     path_states = {}            # dest_hash -> reachability state
     control_destinations = []   # IN PLAIN control dests (e.g. rnstransport.path.request)
     control_hashes = []         # their hashes (special-cased in admission/forwarding)
@@ -109,6 +120,7 @@ class Transport:
     # route is removed — see has_path(). path_table is the HDR_2-route subset.
     reachable_destinations = {}   # dest_hash -> last announce heard (capped)
     _path_waiters = {}            # dest_hash -> [ {on_found, on_timeout, deadline} ]
+    _path_since = {}              # dest_hash -> when the wait for its path began
     _path_request_times = {}      # dest_hash -> last request sent (rate-limit)
     _path_request_dest = None     # cached OUT/PLAIN "rnstransport.path.request"
 
@@ -305,8 +317,23 @@ class Transport:
         if announce_hash in Transport.packet_cache:
             return
         if len(Transport.packet_cache) >= const.MAX_PACKET_CACHE:
-            Transport.packet_cache.pop(next(iter(Transport.packet_cache)), None)
+            # The oldest one no path uses, else the oldest (1.0.0-beta.81).
+            # next(iter(dict)) took any one on a board -- MicroPython dicts
+            # keep no order --, often the one a live path answers with: a
+            # chained Stump's path request for a LoRa client went unanswered
+            # (the kit's Mac and the S3).
+            Transport._cache_order[:] = [h for h in Transport._cache_order if h in Transport.packet_cache]
+            used = set(e[const.IDX_PT_ANNOUNCE] for e in Transport.path_table.values())
+            victim = next((h for h in Transport._cache_order if h not in used), None)
+            if victim is None and Transport._cache_order:
+                victim = Transport._cache_order[0]
+            if victim is None:
+                victim = next(iter(Transport.packet_cache))
+            Transport.packet_cache.pop(victim, None)
+            if victim in Transport._cache_order:
+                Transport._cache_order.remove(victim)
         Transport.packet_cache[announce_hash] = bytes(raw)
+        Transport._cache_order.append(announce_hash)
 
     @staticmethod
     def get_cached(announce_hash):
@@ -945,7 +972,6 @@ class Transport:
                 log("Inbound: packet too short for IFAC, dropping", LOG_DEBUG)
                 return None
 
-            import gc
             from .crypto.hkdf import hkdf
 
             from .interfaces import _ticks, slow_ifac
@@ -1186,6 +1212,8 @@ class Transport:
         for k in Transport._path_request_times:
             Transport._path_request_times[k] = _sh(
                 Transport._path_request_times[k])
+        for k in Transport._path_since:
+            Transport._path_since[k] = _sh(Transport._path_since[k])
         for k in Transport._announce_rate:
             Transport._announce_rate[k] = [
                 _sh(t) for t in Transport._announce_rate[k]]
@@ -1297,6 +1325,7 @@ class Transport:
         waiters = Transport._path_waiters.get(destination_hash)
         if waiters is None:
             Transport._path_waiters[destination_hash] = [waiter]
+            Transport._path_since[destination_hash] = time.time()
             Transport.request_path(destination_hash)   # first request immediately
         else:
             waiters.append(waiter)                      # request already in flight
@@ -1312,6 +1341,7 @@ class Transport:
             if Transport.has_path(dest):
                 del Transport._path_waiters[dest]
                 Transport._path_request_times.pop(dest, None)
+                Transport._path_since.pop(dest, None)
                 for w in waiters:
                     try:
                         w["on_found"]()
@@ -1331,10 +1361,13 @@ class Transport:
             if not live:
                 del Transport._path_waiters[dest]
                 Transport._path_request_times.pop(dest, None)
+                Transport._path_since.pop(dest, None)
                 continue
             Transport._path_waiters[dest] = live
             last = Transport._path_request_times.get(dest, 0)
-            if now - last >= _PATH_REREQUEST_INTERVAL:
+            gap = (_PATH_REREQUEST_INTERVAL if now - Transport._path_since.get(dest, now) < _PATH_SLOW_AFTER
+                   else _PATH_SLOW_INTERVAL)
+            if now - last >= gap:
                 Transport.request_path(dest)
 
     @staticmethod
@@ -1529,6 +1562,49 @@ class Transport:
             log("Un-blackholed " + dest_hash.hex()[:8], LOG_NOTICE)
 
     @staticmethod
+    def avoided(dest, iname, now=None):
+        a = Transport.avoid.get(dest)
+        if not a:
+            return False
+        until = a.get(iname)
+        if until is None:
+            return False
+        if (now or time.time()) >= until:
+            a.pop(iname, None)
+            if not a:
+                Transport.avoid.pop(dest, None)
+            return False
+        return True
+
+    @staticmethod
+    def heard_elsewhere(dest, iname, within):
+        """An announce of dest came in lately on another interface than iname."""
+        now = time.time()
+        return any(k != iname and now - t <= within for k, t in (Transport.heard_on.get(dest) or {}).items())
+
+    @staticmethod
+    def path_interface(dest):
+        e = Transport.path_table.get(dest)
+        if e is None:
+            return None
+        i = e[const.IDX_PT_RECV_IF]
+        return getattr(i, "name", None) or str(i)
+
+    @staticmethod
+    def avoid_path(dest, iname, secs):
+        """The path to dest over iname doesn't deliver: forget it, don't take
+        one over iname again for secs, and ask for another."""
+        Transport.avoid.setdefault(dest, {})[iname] = time.time() + secs
+        if Transport.path_interface(dest) == iname:
+            Transport.expire_path(dest)
+        log("Path " + dest.hex()[:8] + " over " + iname + " doesn't deliver: set aside for "
+            + str(int(secs // 60)) + " min, asking for another", LOG_NOTICE)
+        try:
+            Transport.request_path(dest)
+        except Exception:
+            pass
+
+    @staticmethod
     def expire_path(dest_hash):
         """Forget the path to a destination (e.g. after it proved unresponsive),
         so the next send triggers a fresh path request."""
@@ -1590,6 +1666,7 @@ class Transport:
                         ifmap.get(v[3]), announce_hash, v[5],
                     ]
                     Transport.packet_cache[announce_hash] = bytes.fromhex(v[6])
+                    Transport._cache_order.append(announce_hash)
                     Transport.reachable_destinations[dest] = now
                     count += 1
                 except Exception:
@@ -1643,6 +1720,13 @@ class Transport:
             return
         now = time.time()
         emitted = Transport._announce_emitted(packet)
+        iname = getattr(packet.receiving_interface, "name", None) or str(packet.receiving_interface)
+        h_on = Transport.heard_on.get(dest)
+        if h_on is None:
+            if len(Transport.heard_on) >= const.MAX_PATH_TABLE:
+                Transport.heard_on.pop(min(Transport.heard_on, key=lambda k: max(Transport.heard_on[k].values())), None)
+            h_on = Transport.heard_on[dest] = {}
+        h_on[iname] = now
 
         # Next hop toward dest: the relay we heard it from (HDR_2 transport_id),
         # else dest itself (directly reachable).
@@ -1708,6 +1792,10 @@ class Transport:
                             LOG_VERBOSE)
             else:
                 should_add = now >= entry[const.IDX_PT_EXPIRES]
+            if should_add and Transport.avoided(dest, iname, now):
+                should_add = False
+                if sl(LOG_VERBOSE):
+                    log("Path " + dest.hex()[:8] + " not taken over " + iname + ": it didn't deliver", LOG_VERBOSE)
 
         if not should_add:
             # Keep-alive: a re-confirming announce for the SAME next hop at no-worse
@@ -1719,6 +1807,12 @@ class Transport:
                     and packet.hops <= entry[const.IDX_PT_HOPS]):
                 entry[const.IDX_PT_TIMESTAMP] = now
                 entry[const.IDX_PT_EXPIRES] = now + const.PATH_EXPIRY
+                # Its announce kept fresh for path answers (1.0.0-beta.81): the
+                # one stored when the path was taken aged out of the cache
+                # while the destination kept announcing the same way.
+                if Transport.get_cached(entry[const.IDX_PT_ANNOUNCE]) is None:
+                    Transport.cache_announce(packet.packet_hash, packet.raw)
+                    entry[const.IDX_PT_ANNOUNCE] = packet.packet_hash
             if sl(LOG_DEBUG):
                 log("Announce " + dest.hex()[:8] + " ignored (dup/worse/older)", LOG_DEBUG)
             return

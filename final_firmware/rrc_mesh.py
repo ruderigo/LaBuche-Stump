@@ -207,7 +207,7 @@ def _lora_start(h):
     msgs = rrc.since(rrc.MESH_ROOM, 0)
     if not msgs:
         return 0
-    cutoff = time.time() - LORA_BACKLOG_S
+    cutoff = rrc.unix_now() - LORA_BACKLOG_S
     floor = 0
     for m in msgs:
         if m.get("ts", 0) >= cutoff:
@@ -615,6 +615,90 @@ def _dm_to_me(dest_hash_hex, nick, body):
 
 # ── Peer state ────────────────────────────────────────────────────────
 
+# A LoRa client stays in its room while it's still here, at no airtime of
+# its own (1.0.0-beta.79, asked by the FireFly team: a quiet one was
+# dropped after PEER_TIMEOUT unless it sent something every 4 minutes):
+# - the proof its app sends back for each line this Stump pushes it (it
+#   sends them anyway) counts: while the room talks, a client that's
+#   listening stays, one that's gone stops proving and leaves as before;
+# - so does an announce of its own (signed), for a room gone quiet;
+# - one that went quiet anyway and comes back within BACK_S returns to the
+#   room it was in, not to #lora-mesh.
+BACK_S = 3600
+_was = {}                 # dest hash hex -> (the room it was in, when it went quiet)
+
+
+def _still_here(h):
+    p = _peers.get(h)
+    if p is not None and not p.get("stump"):
+        p["last_seen"] = time.time()
+
+
+def _watch_proof(h, msg):
+    """Its proof, when it comes, keeps a room peer here (an opportunistic
+    message: one packet, its receipt). None, twice running, over a route
+    while it's heard over another: that route is set aside (beta.80)."""
+    if h not in _peers:
+        return
+    rc = getattr(getattr(msg, "packet", None), "receipt", None)
+    if rc is not None:
+        rc.set_timeout(PROOF_WAIT_S)
+        rc.set_delivery_callback(lambda r, h=h: _proof_back(h))
+        rc.set_timeout_callback(lambda r, h=h: _no_proof(h))
+
+
+# A route that doesn't deliver (1.0.0-beta.80): a computer Stump kept a
+# 1-hop path to a FireFly over the home Wi-Fi (its Local network) that the
+# phone didn't take messages on, while the FireFly's own announces came
+# over the chain (2 hops, turned down as worse): every answer lost, /auth
+# never answered. Two messages running without a proof, over a route while
+# the client's announces come in over another: that route is set aside for
+# AVOID_S and another asked for (urns/transport.py: avoid_path).
+PROOF_WAIT_S = 45
+NO_PROOF_MAX = 2
+AVOID_S = 3600
+_misses = {}
+
+
+def _proof_back(h):
+    _misses.pop(h, None)
+    _still_here(h)
+
+
+def _no_proof(h):
+    n = _misses.get(h, 0) + 1
+    if n < NO_PROOF_MAX:
+        _misses[h] = n
+        return
+    _misses.pop(h, None)
+    try:
+        from urns.transport import Transport
+        dest = bytes.fromhex(h)
+        via = Transport.path_interface(dest)
+        if via and Transport.heard_elsewhere(dest, via, 2 * AVOID_S):
+            print("[rrc_mesh] %s: no proof for %d messages over %s, while it's heard over another way: "
+                  "that route set aside" % (h[:8], NO_PROOF_MAX, via))
+            Transport.avoid_path(dest, via, AVOID_S)
+    except Exception as e:
+        print("[rrc_mesh] route check:", e)
+
+
+def _back_room(h, landing, lang):
+    """The room a client that went quiet was in, if it comes back within
+    BACK_S and may still be there (tiers, bans: as a /join); else None."""
+    w = _was.pop(h, None)
+    if w is None or time.time() - w[1] > BACK_S or w[0] == landing or not rrc.room_exists(w[0]):
+        return None
+    try:
+        if _tier_refusal(h, w[0], lang):
+            return None
+        import mods
+        if mods.join_refusal(h, w[0], lang):
+            return None
+    except Exception:
+        return None
+    return w[0]
+
 def _prune_peers(now):
     # While the radio is down nobody on LoRa can be heard: they aren't
     # gone, and what waits for them stays (up to LORA_KEEP_S).
@@ -623,6 +707,10 @@ def _prune_peers(now):
              and not (keep and not p.get("stump"))]
     for h in stale:
         p = _peers.pop(h)
+        if not p.get("stump") and p["room"] != p.get("home_room"):
+            _was[h] = (p["room"], now, p["nick"])   # back there if it comes back (_back_room)
+            if len(_was) > MAX_MESH_PEERS:
+                _was.pop(min(_was, key=lambda k: _was[k][1]))
         rrc.system(p["room"], rrc.ev_leave("~" + p["nick"]))
         rrc.drop_user(h)
         if h in _reach:
@@ -644,6 +732,12 @@ def _get_peer(dest_hash_hex, display_name, message=None):
         # Someone already reachable by DM keeps the exact nick people have
         # been using for them, instead of re-deriving it.
         nick = _reach[dest_hash_hex]["nick"] if dest_hash_hex in _reach else _make_nick(display_name, dest_hash_hex)
+        # Coming back before its name is heard again: the name it had, so
+        # its app knows the "✓ ~nick" put back in its room is its own
+        # (1.0.0-beta.81: FireFly switches rooms on its own join line).
+        was = _was.get(dest_hash_hex)
+        if dest_hash_hex not in _reach and was and len(was) > 2 and was[2]:
+            nick = was[2]
         # Lands in rrc.MESH_ROOM ("#lora-mesh", once "#lxmf") unconditionally
         # (a Stump of this node's chain lands in rrc.CHAIN_ROOM instead) -- that room
         # is always present (seeded in rrc.py exactly like #main), so
@@ -688,6 +782,10 @@ def _get_peer(dest_hash_hex, display_name, message=None):
             redirected = not allowed
         else:
             room = rrc.MESH_ROOM
+        landing = room
+        if not stump and not redirected and dest_hash_hex in _was:
+            import i18n
+            room = _back_room(dest_hash_hex, landing, i18n.get_lang(dest_hash_hex)) or room
         _peers[dest_hash_hex] = {
             "nick": nick,
             "room": room,
@@ -700,7 +798,7 @@ def _get_peer(dest_hash_hex, display_name, message=None):
             # in one of the two cases; this is correct in both, since
             # it's just "wherever mesh_landing_room() actually decided,"
             # not an assumption about what that should have been.
-            "home_room": room,
+            "home_room": landing,
             "stump": stump,
             "last_seen": now,
             "last_sent_id": 0,
@@ -1034,6 +1132,7 @@ def on_announce(router, dest, app_data, packet):
                 rrc.touch_user(web, nick=new)
                 rrc.note_rename(old, new)
     r["last_seen"] = now
+    _still_here(h)                      # in a room: an announce of its own keeps it there (1.0.0-beta.79)
     if len(_reach) > MAX_REACHABLE:
         idle = sorted((k for k in _reach if k not in _peers), key=lambda k: _reach[k]["last_seen"])
         for k in idle[:len(_reach) - MAX_REACHABLE]:
@@ -1869,8 +1968,24 @@ def _chain_iface(dest_hash_bytes):
     return None
 
 
-def _radio_pieces(lines, limit=RADIO_CHUNK, parts=False):
-    """Lines grouped into texts of at most `limit` bytes; a longer line is
+def _packed_size(router, dests):
+    """For _radio_pieces: how many bytes a text takes on the radio when
+    every one of `dests` (LXMF hashes, bytes) reads packed text
+    (urns/ztext.py), else None: a piece then holds more lines in the same
+    bytes on the air."""
+    try:
+        if dests and all(router.packs_for(d) for d in dests):
+            from urns import ztext
+            return lambda data: len(ztext.pack(data))
+    except Exception:
+        pass
+    return None
+
+
+def _radio_pieces(lines, limit=RADIO_CHUNK, parts=False, size=None):
+    """Lines grouped into texts of at most `limit` bytes -- as sent: with
+    `size` (_packed_size), a text longer than that which packs into it
+    fits. A longer line is
     cut, each piece keeping its "<nick> " so the other side files it. A
     long names list is split between whole names: "[NAMES 1/2] ...",
     "[NAMES 2/2] ..." to a Stump that takes parts (`parts`), else as many
@@ -1878,12 +1993,19 @@ def _radio_pieces(lines, limit=RADIO_CHUNK, parts=False):
     mid-name, the rest without its "[NAMES]": the other Stump kept the
     first piece, and showed the rest as a line in #lora-mesh -- the S3's
     /names on the kit, once a LoRa Stump had about 10 people.)"""
+    def fits(text):
+        data = text.encode()
+        # (Packed only when it has to be: each try is a pass over the text.)
+        return len(data) <= limit or (size is not None and size(data) <= limit)
+
     out, cur = [], ""
     for line in lines:
         pieces = [line]
-        if line.startswith("[NAMES] ") and len(line.encode()) > limit:
+        if fits(line):
+            pass
+        elif line.startswith("[NAMES] "):
             pieces = _names_parts(line[8:].split(), limit, parts)
-        elif len(line.encode()) > limit:
+        else:
             head = line[:line.index("> ") + 2] if line.startswith("<") and "> " in line else ""
             body, pieces = line[len(head):], []
             step = max(20, (limit - len(head.encode())) // 2)    # utf-8: up to 2+ bytes a char
@@ -1891,7 +2013,7 @@ def _radio_pieces(lines, limit=RADIO_CHUNK, parts=False):
                 pieces.append(head + body[:step])
                 body = body[step:]
         for p in pieces:
-            if cur and len((cur + "\n" + p).encode()) > limit:
+            if cur and not fits(cur + "\n" + p):
                 out.append(cur)
                 cur = p
             else:
@@ -1967,7 +2089,7 @@ def _queue_lora(router, dest_hash_hex, lines, title=None):
         else:
             _send_queue.append((router, dest, text, title))
         return
-    for text in _radio_pieces(lines, parts=_parts_capable(dest_hash_hex)):
+    for text in _radio_pieces(lines, parts=_parts_capable(dest_hash_hex), size=_packed_size(router, [dest])):
         _send_queue.append((router, dest, text, title, None, r))
 
 
@@ -2309,6 +2431,9 @@ def _room_roster(room):
 # rises with each packet and boot changes when the Stump restarts, so a
 # recorded packet played again is ignored. A Stump that hears a line two
 # ways (Wi-Fi and the radio) shows it once (_seen_line).
+# When every Stump it is for reads packed text (urns/ztext.py), the same
+# with b"lb2" and the text as packed bytes (signed as sent): more lines in
+# a packet. (An older Stump ignores what isn't b"lb1".)
 LB_APP = ("stump", "lora", "mesh")
 _lb = {"in": None, "out": None, "router": None, "sent": None, "seq": 0, "boot": None,
        "roster": None, "roster_at": 0, "last": {}}
@@ -2324,8 +2449,10 @@ def _lb_install(router):
     _lb["out"] = Destination(None, Destination.OUT, Destination.PLAIN, *LB_APP)
 
 
-def _lb_signed(src, boot, seq, text):
-    return b"lb1" + bytes(src) + bytes(boot) + seq.to_bytes(4, "big") + text.encode()
+def _lb_signed(src, boot, seq, text, tag=b"lb1"):
+    """What a broadcast's signature covers; `text` a str (lb1) or the
+    packed bytes (lb2)."""
+    return tag + bytes(src) + bytes(boot) + seq.to_bytes(4, "big") + (text.encode() if isinstance(text, str) else bytes(text))
 
 
 def _lb_capable(h):
@@ -2388,12 +2515,13 @@ def _flush_lora_broadcast(router):
     if not lines:
         return
     r = _radio()
-    for text in _radio_pieces(lines, RADIO_CHUNK - 30, all(_parts_capable(h) for h in hs)):
-        _send_queue.append(("lb", text, r))
+    size = _packed_size(router, [bytes.fromhex(h) for h in hs])
+    for text in _radio_pieces(lines, RADIO_CHUNK - 30, all(_parts_capable(h) for h in hs), size):
+        _send_queue.append(("lb", text, r, size is not None))
 
 
 def _lb_send(item):
-    _, text, iface = item
+    text, iface = item[1], item[2]
     router = _lb["router"]
     if router is None or _lb["out"] is None:
         return
@@ -2402,8 +2530,12 @@ def _lb_send(item):
     src = bytes(router.delivery_destination.hash)
     _lb["seq"] += 1
     seq = _lb["seq"]
-    sig = router.identity.sign(_lb_signed(src, _lb["boot"], seq, text))
-    data = umsgpack.packb([b"lb1", src, _lb["boot"], seq, text, sig])
+    tag = b"lb1"
+    if len(item) > 3 and item[3]:
+        from urns import ztext
+        tag, text = b"lb2", ztext.pack(text.encode())
+    sig = router.identity.sign(_lb_signed(src, _lb["boot"], seq, text, tag))
+    data = umsgpack.packb([tag, src, _lb["boot"], seq, text, sig])
     Packet(_lb["out"], data, attached_interface=iface, create_receipt=False).send()
 
 
@@ -2446,9 +2578,11 @@ def _lb_in(data, packet):
         from urns import umsgpack
         from urns.identity import Identity
         f = umsgpack.unpackb(bytes(data))
-        if not isinstance(f, (list, tuple)) or len(f) != 6 or f[0] != b"lb1":
+        if not isinstance(f, (list, tuple)) or len(f) != 6 or f[0] not in (b"lb1", b"lb2"):
             return
-        src, boot, seq, text, sig = bytes(f[1]), bytes(f[2]), int(f[3]), str(f[4]), bytes(f[5])
+        tag = bytes(f[0])
+        src, boot, seq, sig = bytes(f[1]), bytes(f[2]), int(f[3]), bytes(f[5])
+        text = str(f[4]) if tag == b"lb1" else bytes(f[4])
         router = _lb["router"]
         if router is None or src == bytes(router.delivery_destination.hash):
             return
@@ -2462,8 +2596,14 @@ def _lb_in(data, packet):
             _lb_hold(h, data)
             return
         ident = Identity.recall(src)
-        if ident is None or not ident.validate(sig, _lb_signed(src, boot, seq, text)):
+        if ident is None or not ident.validate(sig, _lb_signed(src, boot, seq, text, tag)):
             return
+        if tag == b"lb2":
+            from urns import ztext, lxmf
+            text = ztext.unpack(text) if lxmf.PACKED_TEXT[0] else None
+            if text is None:
+                return
+            text = text.decode()
         last = _lb["last"].get(h)
         if last is not None and last[0] == boot and seq <= last[1]:
             return                    # played again
@@ -2537,13 +2677,14 @@ def _send_item(item):
             print("[rrc_mesh] mesh_out:", e)
     try:
         if via is not None:
-            rtr.send_message(dest_hash_bytes, text, title=title, via=via)
+            msg = rtr.send_message(dest_hash_bytes, text, title=title, via=via)
         elif fields:
-            rtr.send_message(dest_hash_bytes, text, title=title, fields=fields)
+            msg = rtr.send_message(dest_hash_bytes, text, title=title, fields=fields)
         elif title:
-            rtr.send_message(dest_hash_bytes, text, title=title)
+            msg = rtr.send_message(dest_hash_bytes, text, title=title)
         else:
-            rtr.send_message(dest_hash_bytes, text)
+            msg = rtr.send_message(dest_hash_bytes, text)
+        _watch_proof(dest_hash_bytes.hex(), msg)
     except Exception as e:
         print("[rrc_mesh] send error:", e)
 

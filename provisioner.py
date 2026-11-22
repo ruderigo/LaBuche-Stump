@@ -27,6 +27,10 @@ Usage:
     python3 provisioner.py --get-ip PORT   # look up the Stump's live AP IP
     python3 provisioner.py --version [PORT] # this folder's release, GitHub's, a CAM's
     python3 provisioner.py --list-packs    # show the packs in packs/ (and their hashes)
+    python3 provisioner.py --packs [PORT|FOLDER]      # a Stump's packs: install, update, remove
+    python3 provisioner.py --save-identity [PORT|FOLDER] [FILE]   # a Stump's identity in a file to keep
+    python3 provisioner.py --restore-identity PORT|FOLDER FILE|OLD_FOLDER   # bring that Stump back
+    python3 provisioner.py --stamp-announces [PORT|FOLDER]   # its announce stamps, worked out here
     python3 provisioner.py --install-pack PORT PACK   # add a pack (folder or .zip) to a node
     python3 provisioner.py --remove-plugin PORT NAME  # take a plugin off a node
     python3 provisioner.py --hash-pack FOLDER         # pack authors: hash before publishing
@@ -354,34 +358,35 @@ DEFAULT_CREDIT_WEIGHTS = {"video": 3, "music": 2, "document": 1, "other": 1}
 #    for f in sorted(Path('final_firmware').rglob('*')) if f.is_file()]"
 EXPECTED_FILE_HASHES = {
     "_sd_web/billboard.txt": "e3b0c44298fc1c14",
-    "admin_web.py": "333ca6d3e166b30e",
+    "admin_web.py": "0370fe00aa8d7371",
     "announcer.py": "555c52b729947a67",
-    "barkeep.py": "fd00496da1b64610",
+    "barkeep.py": "af005a0a83d1c408",
     "billboard.py": "73e95795f9430ea5",
     "boot_common.py": "dc95827c3989d1ca",
     "captive_portal.py": "d1820b686ce5364b",
     "chain.py": "0aaf1cffd20c1c6c",
-    "config.py": "e7eaea890e2b39ee",
+    "config.py": "8697816e7fa7a343",
     "conn.py": "b17cf4fb4f80fbbf",
     "discovery.py": "dabf766fa6524a71",
-    "docs/ARBORIST.md": "96ab05645318b667",
+    "docs/ARBORIST.md": "6974376de39c17e5",
     "docs/CHAIN.md": "ef67046589363f45",
-    "docs/CLIENT_QUICKSTART.md": "3c1616f8b440b666",
+    "docs/CLIENT_QUICKSTART.md": "43f3ef215ad34259",
     "docs/COMMANDS.md": "6e7a758629ad38f8",
     "docs/ENGINEERING_NOTES.md": "72f7d19d7c5f03a4",
     "docs/FIELD_TEST.md": "e7f7b3878fda4de3",
     "docs/HIDDEN_FEATURES.md": "568bc132ab83a91b",
     "docs/HOME_BRANDING.md": "e1a1a9cf854dcdce",
     "docs/HTTPS_SETUP.md": "12cbbf2de7c38810",
-    "docs/PACKS.md": "acb8642931a96b42",
-    "docs/PC.md": "3c1f4e434e4f4dc2",
+    "docs/PACKS.md": "5a3e3957321a93a7",
+    "docs/PC.md": "63136bb4bc617291",
+    "docs/PI.md": "e02f8a6a95e9408f",
     "docs/PLUGINS.md": "8085ca56b773b64a",
-    "example_node.py": "9c60bf616e901816",
+    "example_node.py": "f2ddf4f5ceba20b1",
     "features.py": "81e8af361c64a911",
     "fserv.py": "06b87b1d6fb95eb4",
     "fservbot/plugin.json": "12b3c544160411e3",
     "guard.py": "526fac7536abfe7f",
-    "i18n.py": "d92e5801b2fec5ae",
+    "i18n.py": "bc4eff9de446c5f8",
     "keepalive.py": "482058c9e1eb17fa",
     "layout.py": "48b030ed144b50fd",
     "lib/bz2_fast_xtensawin.mpy": "ac55d9eda2126432",
@@ -390,7 +395,7 @@ EXPECTED_FILE_HASHES = {
     "lora_boards.py": "d60ef896cd1a0ff9",
     "main.py": "1aa56ed560be50d7",
     "mods.py": "be01f29d116a710e",
-    "node_common.py": "e1e748a3283da2f4",
+    "node_common.py": "6a9a79f350b98871",
     "peripherals/__init__.py": "d2bdac4de6de79de",
     "peripherals/adc_reader.py": "50a393bfa61641d4",
     "plugins.py": "4530dcbf0b187179",
@@ -399,10 +404,10 @@ EXPECTED_FILE_HASHES = {
     "qr.py": "7f8550209d5f6abd",
     "radio.py": "56e01b273ceaab68",
     "rooms.py": "7b0188b528a9084d",
-    "rrc.py": "4f1128b2a4080505",
-    "rrc_mesh.py": "ad0f7db1f9a6865a",
+    "rrc.py": "a58c5cd20d889c3c",
+    "rrc_mesh.py": "2155150ef14b6187",
     "rrc_ui.py": "bac6f49ea930a979",
-    "settings.py": "2fdadde51ffeae0c",
+    "settings.py": "c4f8c89c4528cd44",
     "store.py": "625ba090410222cf",
     "stump_tls.py": "32a9394408ae392e",
     "stumpid/plugin.json": "6b19e9911bbf4b75",
@@ -546,7 +551,7 @@ EXPECTED_FILE_HASHES = {
     "urns/__init__.py": "4a83ee3f5cd42ca4",
     "urns/buffer.py": "b1da1d0723340421",
     "urns/bz2dec.py": "8149a39deee822c2",
-    "urns/channel.py": "0f57d5ec378333c7",
+    "urns/channel.py": "98bb28563283a913",
     "urns/const.py": "4d9daaabfbbd93d7",
     "urns/crypto/__init__.py": "dec8540a87c232a4",
     "urns/crypto/aes.py": "274f35d97de9d852",
@@ -559,32 +564,34 @@ EXPECTED_FILE_HASHES = {
     "urns/crypto/pure25519/_ed25519.py": "4e4eca4dfcc4c5b2",
     "urns/crypto/pure25519/basic.py": "aa922fb5f1f21f2f",
     "urns/crypto/pure25519/ed25519_oop.py": "c38c8cc0022c096f",
-    "urns/crypto/pure25519/eddsa.py": "ab45a899d05312f4",
+    "urns/crypto/pure25519/eddsa.py": "3f48cbb97c0eb0f9",
     "urns/crypto/sha512.py": "80ac504ccc9ac829",
-    "urns/crypto/token.py": "f9f758331688eb78",
-    "urns/crypto/x25519.py": "cec9bd4f3e9b585b",
-    "urns/destination.py": "48ccf8b1a94c2c70",
-    "urns/identity.py": "1a46c9ce7d15cfbc",
+    "urns/crypto/token.py": "44320e140e635436",
+    "urns/crypto/x25519.py": "90154db88af8cbd3",
+    "urns/destination.py": "1e16911050ff8edd",
+    "urns/dstamp.py": "a754bf360dd2681a",
+    "urns/identity.py": "248dc870b67e352b",
     "urns/interfaces/__init__.py": "b3b812bd66eeac2d",
     "urns/interfaces/auto.py": "2a0430083c701c00",
-    "urns/interfaces/chain.py": "70831e88f46b4483",
+    "urns/interfaces/chain.py": "391e2dcfa3d13a74",
     "urns/interfaces/e32.py": "4cc3c2994c2d7972",
-    "urns/interfaces/lora.py": "d852b75743430fae",
+    "urns/interfaces/lora.py": "cc7c85e40d47e490",
     "urns/interfaces/rnode_ble.py": "3f3e6f3f82eda820",
-    "urns/interfaces/rnode_serial.py": "1ca360599e955cce",
-    "urns/interfaces/serial.py": "3c7dda5e4ffb5dec",
+    "urns/interfaces/rnode_serial.py": "0b97bf57c606b189",
+    "urns/interfaces/serial.py": "e9bab9b26378da4f",
     "urns/interfaces/tcp.py": "a29d90caa017764a",
-    "urns/interfaces/udp.py": "12ac3860ba2aa7a2",
-    "urns/interfaces/wifi_serial.py": "8fd465423fc3e5ad",
-    "urns/link.py": "0f568caefc9c1efc",
+    "urns/interfaces/udp.py": "3710caa38c1d33ae",
+    "urns/interfaces/wifi_serial.py": "c4ddb9f873a1753b",
+    "urns/link.py": "dc0f6d8dade18812",
     "urns/log.py": "4b5576693991c7a6",
-    "urns/lxmf.py": "587c214e32876e9e",
+    "urns/lxmf.py": "97b773cea3fcd6ce",
     "urns/mem.py": "58dc4fbef9aec87c",
-    "urns/packet.py": "1712df82dae76dcf",
-    "urns/resource.py": "fa53b285d1fae400",
-    "urns/reticulum.py": "00aeba4810c20778",
-    "urns/transport.py": "37f07d81e735e379",
+    "urns/packet.py": "566baec01a0eeea0",
+    "urns/resource.py": "74cbcfed93e6991c",
+    "urns/reticulum.py": "5262723dfd1aa1dd",
+    "urns/transport.py": "bebaab6c04dfd2c0",
     "urns/umsgpack.py": "b1616a439fa0e915",
+    "urns/ztext.py": "edd3ba543a9e3b1b",
     "web/codec2.js": "2caf391c54505c61",
     "web/codec2.wasm": "342264605478d63f",
     "web/opus.js": "1cb7a20504785a6d",
@@ -836,7 +843,7 @@ def discover_plugins(fw_dir):
     return found
 
 
-def configure_plugins(fw_dir, show_advanced=False, extra=(), preset=None, quiet=False):
+def configure_plugins(fw_dir, show_advanced=False, extra=(), preset=None, quiet=False, builtins=True):
     """Runs the wizard prompts each discovered plugin declares.
 
     Returns {CONFIG_KEY: value} to be written into config.py.
@@ -847,7 +854,7 @@ def configure_plugins(fw_dir, show_advanced=False, extra=(), preset=None, quiet=
     those stay changeable later, either by editing config.py or from
     whatever in-app surface the plugin provides.
     """
-    plugins = discover_plugins(fw_dir) + list(extra)
+    plugins = (discover_plugins(fw_dir) if builtins else []) + list(extra)
     if not plugins:
         return {}
     preset = dict(preset or {})
@@ -1179,7 +1186,9 @@ def load_pack(path):
     """A pack folder or .zip -> {"dir", "spec", "source"}, or None."""
     p = Path(path).expanduser()
     if p.is_file() and p.suffix.lower() == ".zip":
-        dest = PACK_CACHE_DIR / p.stem
+        # Unpacked under a plain name: a zip called "...zip" never makes it ".." (1.0.0-beta.84).
+        dest = PACK_CACHE_DIR / (p.stem if re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.+-]{0,63}$", p.stem) and ".." not in p.stem
+                                 else "pack-" + __import__("hashlib").sha256(p.stem.encode("utf-8", "replace")).hexdigest()[:12])
         if dest.exists():
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
@@ -1207,6 +1216,13 @@ def load_pack(path):
         if not spec.get(key):
             print(f"  (skipping {p_dir.name}: pack.json has no \"{key}\")")
             return None
+    # Its name becomes a folder (tools/<name>/ on a computer Stump) and goes
+    # in its record: a plain name only, as Arborist asks (1.0.0-beta.84).
+    # Before, a downloaded pack named "../.." wrote its tools outside the
+    # Stump's folder, and removing it deleted there.
+    if not isinstance(spec["name"], str) or not re.match(r"^[a-z][a-z0-9_-]{0,31}$", spec["name"]):
+        print(f"  (skipping {p_dir.name}: the pack's name isn't a plain name)")
+        return None
     return {"dir": p_dir, "spec": spec, "source": source}
 
 
@@ -1363,16 +1379,16 @@ def _pick_packs(packs, fw_api):
     HELP[0] = "Packs add plugins (chat commands, pages), and sometimes a theme or a bot persona. A " \
               "pack is code with full access to the node: install only packs from people you trust.\n" + \
               "\n".join(u[3].rstrip() for u in usable)
-    print("\n  Packs (? for what each one does):")
+    print("\n  Packs (%s for %s):" % (bold("?"), bold("what each one does")))
     pad = max(len(u[0]["spec"]["name"]) for u in usable)
     room = max(30, _width() - pad - 10)
     for i, (pack, refusal, warnings, _) in enumerate(usable, 1):
         spec = pack["spec"]
-        about = "can't install here (? for why)" if refusal else _clip(_first_sentence(spec.get("description", "")), room)
+        about = "can't install here (%s for %s)" % (bold("?"), bold("why")) if refusal else _clip(_first_sentence(spec.get("description", "")), room)
         line = "%d  %-*s  %s" % (i, pad, spec["name"], about)
         print("    " + (dim(line) if refusal else line))
     while True:
-        raw = ask("  Packs to install (numbers, e.g. 1 3; Enter for none)", "")
+        raw = ask("  Packs to install (%s, e.g. 1 3; %s for %s)" % (_k("numbers"), _k("Enter"), _k("none")), "")
         nums = (raw or "").replace(",", " ").split()
         try:
             picked = sorted(set(int(n) for n in nums))
@@ -1384,7 +1400,7 @@ def _pick_packs(packs, fw_api):
             continue
         chosen = [usable[n - 1][0] for n in picked]
         notes = [usable[n - 1][0]["spec"]["name"] for n in picked if usable[n - 1][2]]
-        if notes and not ask_yes_no("  %s %s notes (? to read them). Install anyway?"
+        if notes and not ask_yes_no("  %s %s notes (" + _k("?") + " to " + _k("read them") + "). Install anyway?"
                                     % (", ".join(notes), "has" if len(notes) == 1 else "have"), False):
             continue
         return chosen
@@ -1540,6 +1556,856 @@ def remove_plugin(port, name):
     return False
 
 
+# ---------------------------------------------------------------------------
+# Packs, on their own (1.0.0-beta.75): install, update and remove a Stump's
+# packs without going through its whole setup. `--packs [PORT|FOLDER]`.
+# ---------------------------------------------------------------------------
+
+# Written into each plugin folder a pack installs: which pack, which
+# version, and what else it put where, so it can be updated and removed
+# whole (its Tools section, home files, theme). Packs installed before
+# beta.75 have none: shown as installed, version not recorded.
+PACK_MARK = ".from_pack"
+
+
+def _pack_tool_sections(d, spec, board):
+    """The Tools page sections a pack fills: on a board a file in a folder
+    of tools/ goes to that folder's section (install_packs); on a computer
+    all to tools/<pack name>/ (_pc_install_packs)."""
+    secs = set()
+    for rel in _pack_files(d, spec):
+        sub, fname = rel.split("/", 1)
+        if sub != "tools":
+            continue
+        secs.add("tools/" + (fname.split("/", 1)[0] if board and "/" in fname else spec["name"]))
+    return sorted(secs)
+
+
+def pack_record(pack, board):
+    spec, d = pack["spec"], pack["dir"]
+    return {"pack": spec["name"], "version": str(spec.get("version", "")),
+            "plugins": list(spec.get("plugins", [])),
+            "theme": (spec.get("theme") or {}).get("name") or None,
+            "tools": _pack_tool_sections(d, spec, board),
+            "home": sorted(rel.split("/", 1)[1] for rel in _pack_files(d, spec) if rel.startswith("home/"))}
+
+
+def _group_installed(found):
+    """{plugin: record or None} -> [{name, plugins, record}], one per pack
+    (a plugin with no record is its own)."""
+    out, by_pack = [], {}
+    for plugin in sorted(found):
+        rec = found[plugin]
+        if rec and rec.get("pack"):
+            g = by_pack.get(rec["pack"])
+            if g is None:
+                g = by_pack[rec["pack"]] = {"name": rec["pack"], "plugins": [], "record": rec}
+                out.append(g)
+            g["plugins"].append(plugin)
+        else:
+            out.append({"name": plugin, "plugins": [plugin], "record": None})
+    return out
+
+
+def pc_installed_packs(folder, fw=None):
+    """The plugins in a computer Stump's folder that aren't its own (the
+    built-in ones): {plugin: its record, or None}."""
+    folder = Path(folder)
+    builtins = _builtin_plugins(fw or STUMP_APP_DIR)
+    found = {}
+    for d in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if not d.is_dir() or d.name in builtins or d.name in RUNTIME_STATE_DIRS:
+            continue
+        if (d / "install.py").is_file() or (d / "install.mpy").is_file():
+            rec = None
+            try:
+                rec = json.loads((d / PACK_MARK).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+            found[d.name] = rec if isinstance(rec, dict) else None
+    return found
+
+
+def board_installed_packs(port, fw=None):
+    """The same on a board, in one call. None if the board can't be read."""
+    code = ("import os,json\n"
+            "out={}\n"
+            "for n in os.listdir():\n"
+            "    if n in %r:\n"
+            "        continue\n"
+            "    ok=False\n"
+            "    for f in ('/install.py','/install.mpy'):\n"
+            "        try:\n"
+            "            os.stat(n+f)\n"
+            "            ok=True\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "    if not ok:\n"
+            "        continue\n"
+            "    r=None\n"
+            "    try:\n"
+            "        with open(n+'/%s') as f:\n"
+            "            r=json.loads(f.read())\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "    out[n]=r\n"
+            "print('PACKS:'+json.dumps(out))\n") % (sorted(_builtin_plugins(fw or STUMP_APP_DIR)) + list(RUNTIME_STATE_DIRS), PACK_MARK)
+    ok, out = run(["mpremote", "connect", port, "exec", code], timeout=40)
+    m = re.search(r"PACKS:(\{.*\})", out or "") if ok else None
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return None
+
+
+def pack_rows(available, installed):
+    """One row per pack, the available ones and the installed ones:
+    {name, pack (available, or None), plugins, here (installed version,
+    "" if not recorded, None if not installed), record, state}. state:
+    "new" (not installed), "same", "update", "yours" (installed, not
+    among the packs here)."""
+    groups = _group_installed(installed)
+    rows, used = [], set()
+    for p in sorted(available, key=lambda p: p["spec"]["name"]):
+        spec = p["spec"]
+        g = next((g for g in groups if g["name"] == spec["name"]
+                  or (g["record"] is None and set(g["plugins"]) <= set(spec.get("plugins", [])))), None)
+        if g is None:
+            rows.append({"name": spec["name"], "pack": p, "plugins": list(spec.get("plugins", [])),
+                         "here": None, "record": None, "state": "new"})
+            continue
+        used.add(id(g))
+        here = (g["record"] or {}).get("version", "")
+        rows.append({"name": spec["name"], "pack": p, "plugins": sorted(set(g["plugins"]) | set(spec.get("plugins", []))),
+                     "here": here, "record": g["record"],
+                     "state": "same" if here and here == str(spec.get("version", "")) else "update"})
+    for g in groups:
+        if id(g) not in used:
+            rows.append({"name": g["name"], "pack": None, "plugins": g["plugins"],
+                         "here": (g["record"] or {}).get("version", ""), "record": g["record"], "state": "yours"})
+    return rows
+
+
+def _row_text(r):
+    here = {None: "-"}.get(r["here"], r["here"] or "installed")
+    avail = r["pack"]["spec"].get("version", "") if r["pack"] else "-"
+    note = {"new": "", "same": "up to date", "update": "update", "yours": "not among the packs here"}[r["state"]]
+    return "%-12s %-10s %-10s %s" % (r["name"], here, avail, note)
+
+
+def _themes_without(themes, name):
+    themes = dict(themes or {})
+    themes.pop(name, None)
+    return themes
+
+
+def pc_install_pack(folder, pack):
+    """A pack into a computer Stump (new or an update), its record in each
+    of its plugin folders."""
+    folder = Path(folder)
+    _pc_install_packs(folder, [pack])
+    rec = pack_record(pack, board=False)
+    for name in rec["plugins"]:
+        (folder / name).mkdir(parents=True, exist_ok=True)
+        (folder / name / PACK_MARK).write_text(json.dumps(rec), encoding="utf-8")
+    _pc_mark_updated(folder)
+    return True
+
+
+def board_install_pack(port, pack):
+    if not install_packs(port, [pack]):
+        return False
+    rec = pack_record(pack, board=True)
+    tmp = Path(tempfile.mkdtemp()) / PACK_MARK
+    tmp.write_text(json.dumps(rec), encoding="utf-8")
+    ok = True
+    for name in rec["plugins"]:
+        good, _ = run(["mpremote", "connect", port, "fs", "cp", str(tmp), ":%s/%s" % (name, PACK_MARK)], timeout=30)
+        ok = ok and good
+    return ok
+
+
+def _safe_name(s):
+    """One plain name: no folder, nothing hidden, no way out ("..")."""
+    return (isinstance(s, str) and re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.+-]{0,63}$", s) is not None
+            and ".." not in s)
+
+
+def _core_tool_sections(fw=None):
+    """The Tools page sections the Stump itself puts on the card: never a
+    pack's to delete."""
+    names = {"provisioner", "firefly", "fw"}
+    tp = Path(fw or STUMP_APP_DIR) / "tools_payload"
+    if tp.is_dir():
+        names |= {d.name for d in tp.iterdir() if d.is_dir()}
+    return names
+
+
+def _removable_plugins(row):
+    """The plugin folders a removal deletes: plugin names only (a folder
+    such as lib/ or urns/ given an install.py is never one)."""
+    return [p for p in row["plugins"] if plugin_name_problem(p) is None]
+
+
+def _pack_leftovers(row, board):
+    """What a pack keeps besides its plugins, for the "delete those too?"
+    question: its saved data, its Tools sections, its home files, its
+    theme (paths on the card, relative to it). The record comes from the
+    board or the folder, so it can be tampered with (1.0.0-beta.84): only
+    the pack's own places are taken from it -- plugins/<its plugin>,
+    tools/<a section the Stump doesn't ship>, home/<one file> -- and
+    anything else in it is ignored. Before, an entry such as "/" or ".."
+    reached outside the card: on a computer Stump, anything its user owns."""
+    rec = row["record"] or (pack_record(row["pack"], board) if row["pack"] else {})
+    if not isinstance(rec, dict):
+        rec = {}
+    data = ["plugins/" + p for p in _removable_plugins(row)]
+    core = _core_tool_sections()
+    tools = [t for t in (rec.get("tools") or []) if isinstance(t, str) and t.startswith("tools/")
+             and _safe_name(t[6:]) and t[6:] not in core]
+    home = ["home/" + h for h in (rec.get("home") or []) if _safe_name(h)]
+    theme = rec.get("theme") if isinstance(rec.get("theme"), str) else None
+    return data, tools, home, theme
+
+
+def pc_remove_pack(folder, row, also):
+    """Removes a pack's plugins from a computer Stump; with also, what it
+    keeps too (its data, Tools sections, home files and theme)."""
+    import shutil
+    folder = Path(folder)
+    for p in _removable_plugins(row):
+        shutil.rmtree(folder / p, ignore_errors=True)
+    if also:
+        data, tools, home, theme = _pack_leftovers(row, board=False)
+        for rel in data + tools:
+            shutil.rmtree(folder / "sd" / rel, ignore_errors=True)
+        for rel in home:
+            try:
+                (folder / "sd" / rel).unlink()
+            except OSError:
+                pass
+        if theme:
+            tf = folder / "themes.json"
+            try:
+                tf.write_text(json.dumps(_themes_without(json.loads(tf.read_text(encoding="utf-8")), theme),
+                                         ensure_ascii=False), encoding="utf-8")
+            except (OSError, ValueError):
+                pass
+    _pc_mark_updated(folder)
+    return True
+
+
+def board_remove_pack(port, row, also):
+    ok = all(remove_plugin(port, p) for p in _removable_plugins(row))
+    if also:
+        data, tools, home, theme = _pack_leftovers(row, board=True)
+        # Its own folders whole; its home files one by one, never a folder.
+        code = ("import os,fserv\n"
+                "fserv.mount_sd()\n"
+                "def rm(p):\n"
+                " try:\n"
+                "  for n in os.listdir(p):\n"
+                "   rm(p+'/'+n)\n"
+                "  os.rmdir(p)\n"
+                " except OSError:\n"
+                "  try:\n"
+                "   os.remove(p)\n"
+                "  except OSError:\n"
+                "   pass\n"
+                "for p in %r:\n"
+                " rm('/sd/'+p)\n"
+                "for p in %r:\n"
+                " try:\n"
+                "  os.remove('/sd/'+p)\n"
+                " except OSError:\n"
+                "  pass\n"
+                "print('LEFT-GONE')\n") % (data + tools, home)
+        good, out = run(["mpremote", "connect", port, "exec", code], timeout=120)
+        ok = ok and good and "LEFT-GONE" in (out or "")
+        if theme:
+            good, out = run(["mpremote", "connect", port, "fs", "cat", ":themes.json"], timeout=20)
+            try:
+                cur = json.loads(out[out.index("{"):out.rindex("}") + 1]) if good else {}
+            except ValueError:
+                cur = {}
+            if theme in cur:
+                tmp = Path(tempfile.mkdtemp()) / "themes.json"
+                tmp.write_text(json.dumps(_themes_without(cur, theme), ensure_ascii=False))
+                good, _ = run(["mpremote", "connect", port, "fs", "cp", str(tmp), ":themes.json"], timeout=30)
+                ok = ok and good
+    return ok
+
+
+def ask_stump_target(question="Which Stump's packs?"):
+    """Which Stump: this computer's, a board on USB, or a computer Stump in
+    another folder. A port or a folder, or None."""
+    pc = pc_default_folder()
+    opts = (["This computer's Stump (%s)" % pc] if (pc / "stump_pc.py").is_file() else []) + \
+        ["A board on USB", "A computer Stump in another folder"]
+    c = ask_choice(question, opts)
+    if c.startswith("This computer"):
+        return str(pc)
+    if c.startswith("A board"):
+        return choose_board()
+    return ask("Its folder", str(pc))
+
+
+def packs_screen(target, packs=None):
+    """The packs of one Stump, a board (its port) or a computer Stump (its
+    folder): each pack here and each one it has, with install, update and
+    remove. Nothing else about the Stump is asked or changed."""
+    is_pc = (Path(str(target)).expanduser() / "stump_pc.py").is_file()
+    if not is_pc and Path(str(target)).expanduser().is_dir():
+        print(yellow("%s isn't a Stump's folder (no stump_pc.py in it)." % target))
+        return False
+    where = Path(str(target)).expanduser().resolve() if is_pc else target
+    fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
+    fw_api = firmware_plugin_api(fw)
+    available = discover_packs() if packs is None else packs
+    changed = False
+    while True:
+        installed = pc_installed_packs(where, fw) if is_pc else board_installed_packs(where, fw)
+        if installed is None:
+            print(yellow("Couldn't read the packs on the board at %s: is it plugged in, and free?" % where))
+            return False
+        rows = pack_rows(available, installed)
+        banner("PACKS")
+        print("%s  %s\n" % ("A computer Stump:" if is_pc else "The board on", where))
+        if not rows:
+            print("No packs here, and none on this Stump. Packs go in the packs/ folder next to the Provisioner.")
+            return True
+        print("     %-12s %-10s %-10s" % ("pack", "on it", "here"))
+        for i, r in enumerate(rows, 1):
+            print("  %2d %s" % (i, _row_text(r)))
+        print()
+        a = (ask("%s · %s: %s" % (_k("A pack's number"), _k("Enter"), _k("done"))) or "").strip()
+        if not a:
+            break
+        if not a.isdigit() or not 1 <= int(a) <= len(rows):
+            print("  " + yellow("A number from 1 to %d, or Enter." % len(rows)))
+            continue
+        r = rows[int(a) - 1]
+        acts = {"new": [("i", "install")], "same": [("u", "update"), ("r", "remove")],
+                "update": [("u", "update"), ("r", "remove")], "yours": [("r", "remove")]}[r["state"]]
+        if r["state"] == "same":
+            acts = [("u", "install again"), ("r", "remove")]
+        if r["pack"]:
+            refusal, warnings = describe_pack(r["pack"], fw_api, files_listed=False)
+            if refusal and r["state"] != "yours":
+                acts = [x for x in acts if x[0] == "r"]
+        what = (ask("%s: %s · %s: %s" % (r["name"], " · ".join("%s: %s" % (_k(a), _k(m)) for a, m in acts), _k("Enter"), _k("back")))
+                or "").strip().lower()
+        if what == "i" and r["state"] == "new" or what == "u" and r["state"] in ("same", "update") and any(x[0] == "u" for x in acts):
+            print()
+            ok = pc_install_pack(where, r["pack"]) if is_pc else board_install_pack(where, r["pack"])
+            print("  " + (green("%s %s installed" % (r["name"], r["pack"]["spec"].get("version", ""))) if ok
+                          else yellow("%s: something didn't arrive (above). Try again." % r["name"])))
+            changed = changed or ok
+        elif what == "r":
+            if not ask_yes_no("Remove %s (%s) from this Stump?" % (r["name"], ", ".join(r["plugins"])), False):
+                continue
+            data, tools, home, theme = _pack_leftovers(r, board=not is_pc)
+            keeps = ["its saved data (%s)" % ", ".join("sd/" + d if is_pc else "/sd/" + d for d in data)]
+            if tools:
+                keeps.append("its Tools page section%s" % ("s" if len(tools) > 1 else ""))
+            if home:
+                keeps.append("%d home file%s" % (len(home), "s" if len(home) > 1 else ""))
+            if theme:
+                keeps.append("its theme (%s)" % theme)
+            also = ask_yes_no("Delete what it keeps too: %s?" % ", ".join(keeps), False)
+            ok = pc_remove_pack(where, r, also) if is_pc else board_remove_pack(where, r, also)
+            print("  " + (green("%s removed%s" % (r["name"], "" if also else ": what it keeps stays")) if ok
+                          else yellow("%s: not all of it could be removed (above)." % r["name"])))
+            changed = changed or ok
+    if changed:
+        print("\n" + ("The Stump restarts on its own if it's running." if is_pc
+                      else "Restart the Stump to start them (power-cycle, or Ctrl+D in mpremote)."))
+        print("A new pack starts with its own settings: change them in /admin.")
+    return True
+
+
+# ---------------------------------------------------------------------------
+# The identity keepsake (1.0.0-beta.76): one file with a Stump's identity,
+# so a Stump installed fresh, or moved to another board or computer, can
+# be the same Stump on the mesh, the chain and LoRa. The identity only:
+# its settings are typed again. No passphrase: the file says to keep it
+# safe, as it's what makes a Stump itself.
+# ---------------------------------------------------------------------------
+IDENTITY_FILES = ("rns/identity", "pn_mailbox_identity")   # its address; its mailbox's (propagation)
+KEEPSAKE_EXT = ".stump-identity"
+KEEPSAKE_NOTE = ("A Stump's identity: whoever has this file can be that Stump on the mesh. "
+                 "Keep it safe, and don't share it.")
+
+
+class IdentityUnreadable(Exception):
+    """An identity is there but didn't read whole (a garbled read over a
+    CAM's serial, a damaged file): never taken as "no identity", which
+    would let a new one be written over it unsaved (1.0.0-beta.84)."""
+
+
+def _identity_ok(files):
+    return len(files.get("rns/identity") or b"") == 64
+
+
+def identity_fingerprint(files):
+    import hashlib
+    h = hashlib.sha256(files["rns/identity"]).hexdigest()[:16]
+    return " ".join(h[i:i + 4] for i in range(0, 16, 4))
+
+
+def keepsake_bytes(files, name):
+    import base64
+    return (json.dumps({"stump_identity": 1, "name": name or "", "saved": time.strftime("%Y-%m-%d"),
+                        "release": EXPECTED_STUMP_VERSION, "fingerprint": identity_fingerprint(files),
+                        "note": KEEPSAKE_NOTE,
+                        "files": {k: base64.b64encode(v).decode() for k, v in sorted(files.items())}},
+                       indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _keepsake_name(name):
+    return (re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name or "Stump").strip(" .") or "Stump") + KEEPSAKE_EXT
+
+
+def save_keepsake(files, name, path=None):
+    """Writes the keepsake (only its owner can read it, where that's up to
+    the system). Returns its path."""
+    path = Path(path or Path.home() / _keepsake_name(name)).expanduser()
+    if path.is_dir():
+        path = path / _keepsake_name(name)
+    path.write_bytes(keepsake_bytes(files, name))
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
+def _folder_name(folder):
+    try:
+        m = re.search(r'^NODE_NAME\s*=\s*([\'"])(.*?)\1', (Path(folder) / "config.py").read_text(encoding="utf-8", errors="replace"), re.M)
+        return m.group(2) if m else None
+    except OSError:
+        return None
+
+
+def read_identity_source(src):
+    """A keepsake file, or an old Stump's folder: ({path: bytes}, its name).
+    ValueError, with why, for anything else."""
+    import base64
+    src = Path(str(src).strip().strip("'\"")).expanduser()
+    if src.is_dir():
+        files = {}
+        for rel in IDENTITY_FILES:
+            try:
+                files[rel] = (src / rel).read_bytes()
+            except OSError:
+                pass
+        if not _identity_ok(files):
+            raise ValueError("%s has no Stump identity in it (rns/identity)." % src)
+        return files, _folder_name(src)
+    try:
+        d = json.loads(src.read_text(encoding="utf-8"))
+    except OSError:
+        raise ValueError("No file or folder at %s." % src)
+    except ValueError:
+        raise ValueError("%s isn't a saved Stump identity." % src)
+    if not isinstance(d, dict) or d.get("stump_identity") != 1 or not isinstance(d.get("files"), dict):
+        raise ValueError("%s isn't a saved Stump identity." % src)
+    try:
+        files = {k: base64.b64decode(v) for k, v in d["files"].items() if k in IDENTITY_FILES}
+    except (ValueError, TypeError):
+        raise ValueError("%s is damaged: its identity won't read." % src)
+    if not _identity_ok(files):
+        raise ValueError("%s is damaged: its identity isn't whole." % src)
+    return files, d.get("name") or None
+
+
+def pc_identity(folder):
+    """A computer Stump's identity, or None when it has none yet.
+    IdentityUnreadable when one is there but isn't whole."""
+    files = {}
+    for rel in IDENTITY_FILES:
+        try:
+            files[rel] = (Path(folder) / rel).read_bytes()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise IdentityUnreadable("%s won't read (%s)" % (rel, e))
+    if "rns/identity" not in files:
+        return None
+    if not _identity_ok(files):
+        raise IdentityUnreadable("rns/identity isn't whole (%d bytes)" % len(files["rns/identity"]))
+    return files
+
+
+def _identity_or_none(read, where):
+    """For saving or showing it: an unreadable identity said, as none."""
+    try:
+        return read()
+    except IdentityUnreadable as e:
+        print("  " + yellow("The identity on %s won't read whole (%s): left as it is." % (where, e)))
+        return None
+
+
+def pc_new_identity(folder):
+    """A computer Stump's identity, made here before it first starts (as the
+    Stump would make it: 64 random bytes, its two private keys), so it can
+    be saved at once. Kept if it has one; one that won't read is left
+    alone, never written over."""
+    try:
+        cur = pc_identity(folder)
+    except IdentityUnreadable as e:
+        print("  " + yellow("Its identity file is there but isn't whole (%s): left as it is." % e))
+        return None
+    if cur:
+        return cur
+    p = Path(folder) / "rns" / "identity"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(os.urandom(64))
+    return pc_identity(folder)
+
+
+def pc_put_identity(folder, files):
+    folder = Path(folder)
+    for rel, data in files.items():
+        p = folder / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    if "pn_mailbox_identity" not in files:
+        try:
+            (folder / "pn_mailbox_identity").unlink()   # the old one's would go with another Stump's address
+        except OSError:
+            pass
+    _pc_mark_updated(folder)
+
+
+def board_identity(port, tries=2):
+    """A board's identity, or None when it has none yet. The board says
+    which files it has, their sizes and SHA-256; each is then copied and
+    checked against that. A read that doesn't match, or a board that
+    doesn't answer whole, is tried again, then IdentityUnreadable -- never
+    taken as none (1.0.0-beta.84: on a CAM a garbled read was, and a new
+    identity went over the old one unsaved)."""
+    import hashlib
+    code = ("import os,json,hashlib,binascii\n"
+            "d={}\n"
+            "for p in %r:\n"
+            " try:\n"
+            "  b=open(p,'rb').read()\n"
+            "  d[p]=[len(b),binascii.hexlify(hashlib.sha256(b).digest()).decode()]\n"
+            " except OSError:\n"
+            "  try:\n"
+            "   os.stat(p)\n"
+            "   d[p]='unreadable'\n"
+            "  except OSError:\n"
+            "   pass\n"
+            "print('IDSTAT:'+json.dumps(d))\n") % (list(IDENTITY_FILES),)
+    why = "the board didn't answer"
+    for _ in range(max(1, tries)):
+        ok, out = run(["mpremote", "connect", port, "exec", code], timeout=40)
+        m = re.search(r"IDSTAT:(\{.*\})", out or "") if ok else None
+        try:
+            stat = json.loads(m.group(1)) if m else None
+        except ValueError:
+            stat = None
+        if not isinstance(stat, dict):
+            why = "the board didn't answer whole"
+            continue
+        if "rns/identity" not in stat:
+            return None
+        tmp = Path(tempfile.mkdtemp())
+        files, why = {}, None
+        for rel in IDENTITY_FILES:
+            if rel not in stat:
+                continue
+            st, dst = stat[rel], tmp / rel.replace("/", "_")
+            if not (isinstance(st, list) and len(st) == 2):
+                why = "%s won't read on the board" % rel
+                break
+            good, _ = run(["mpremote", "connect", port, "fs", "cp", ":" + rel, str(dst)], timeout=30)
+            data = dst.read_bytes() if good and dst.is_file() else None
+            if data is None or len(data) != st[0] or hashlib.sha256(data).hexdigest() != st[1]:
+                why = "%s came across garbled" % rel
+                break
+            files[rel] = data
+        if why is None:
+            if _identity_ok(files):
+                return files
+            why = "rns/identity isn't whole on the board (%d bytes)" % len(files.get("rns/identity") or b"")
+    raise IdentityUnreadable(why)
+
+
+def board_name(port):
+    ok, out = run(["mpremote", "connect", port, "fs", "cat", ":config.py"], timeout=20)
+    m = re.search(r'^NODE_NAME\s*=\s*([\'"])(.*?)\1', out or "", re.M) if ok else None
+    return m.group(2) if m else None
+
+
+def board_put_identity(port, files):
+    tmp = Path(tempfile.mkdtemp())
+    run(["mpremote", "connect", port, "fs", "mkdir", ":rns"], timeout=15)
+    ok = True
+    for rel, data in files.items():
+        f = tmp / rel.replace("/", "_")
+        f.write_bytes(data)
+        good, _ = run(["mpremote", "connect", port, "fs", "cp", str(f), ":" + rel], timeout=30)
+        ok = ok and good
+    if "pn_mailbox_identity" not in files:
+        run(["mpremote", "connect", port, "fs", "rm", ":pn_mailbox_identity"], timeout=15)
+    return ok
+
+
+def offer_save_identity(files, name):
+    """Asks to save the keepsake (yes at the keyboard; no with an answers
+    file, nobody being there to keep it). Its path, or None."""
+    if not files:
+        print("  It has no identity yet (it makes one as it first starts): save it later with"
+              " python3 provisioner.py --save-identity.")
+        return None
+    print()
+    hint("Its identity is what makes it this Stump on the mesh, the chain and LoRa. Saved in a file, a fresh "
+         "install or another board can be this same Stump again. Whoever has the file can be this Stump: keep it safe.")
+    if not ask_yes_no("Save this Stump's identity in a file?", ANSWERS["map"] is None):
+        return None
+    where = ask("Where", str(Path.home() / _keepsake_name(name)))
+    try:
+        p = save_keepsake(files, name, where)
+    except OSError as e:
+        print("  " + yellow("Couldn't write it there: %s" % e))
+        return None
+    print("  " + green("Saved: %s" % p) + "  (fingerprint %s)" % identity_fingerprint(files))
+    print("  Keep it somewhere safe (a USB key, a password manager). Don't share it.")
+    return p
+
+
+def ask_restore_identity():
+    """For a new Stump: a saved identity to bring back, if any.
+    ({path: bytes}, its name), or None for a new identity."""
+    print()
+    hint("Bringing back a Stump? Its saved identity (a %s file) or its old folder makes this one that "
+         "same Stump. The old one must not run any more: two Stumps with one identity confuse the mesh." % KEEPSAKE_EXT)
+    while True:
+        a = (ask("A saved identity to bring back: its file or old folder (%s: %s)" % (_k("Enter"), _k("none, a new Stump")), "")
+             or "").strip()
+        if not a:
+            return None
+        try:
+            files, name = read_identity_source(a)
+        except ValueError as e:
+            print("  " + yellow(str(e)))
+            continue
+        print("  " + green("%s, fingerprint %s" % (name or "A Stump", identity_fingerprint(files))))
+        return files, name
+
+
+def _replacing(cur, files, name):
+    """Before an identity replaces another: the one there is saved first.
+    Its path, or None when there's nothing to keep (none, or the same).
+    The same means every file: a different mailbox key alone is saved
+    too (1.0.0-beta.84)."""
+    if not cur or all(cur.get(k) == files.get(k) for k in IDENTITY_FILES):
+        return None
+    p = save_keepsake(cur, (name or "Stump") + " (replaced " + time.strftime("%Y-%m-%d %H%M") + ")")
+    print("  The identity it had is saved first: %s" % p)
+    return p
+
+
+def _save_before_replacing(read, files, here, where):
+    """The identity there, read and saved before another goes over it.
+    False, with nothing changed, when it won't read whole or can't be
+    saved (1.0.0-beta.84)."""
+    try:
+        cur = read()
+    except IdentityUnreadable as e:
+        print(yellow("The identity on %s won't read whole (%s): nothing changed. Try again (a CAM: unplug it and plug it "
+                     "back in); save it first with python3 provisioner.py --save-identity." % (where, e)))
+        return False
+    try:
+        _replacing(cur, files, here)
+    except OSError as e:
+        print(yellow("The identity it has couldn't be saved first (%s): nothing changed." % e))
+        return False
+    return True
+
+
+def restore_identity(target, src):
+    """--restore-identity: a keepsake or an old folder onto a Stump (a
+    computer Stump's folder, or a board's port)."""
+    try:
+        files, name = read_identity_source(src)
+    except ValueError as e:
+        print(yellow(str(e)))
+        return False
+    is_pc = (Path(str(target)).expanduser() / "stump_pc.py").is_file()
+    here = _folder_name(Path(str(target)).expanduser()) if is_pc else board_name(target)
+    print("Bringing back %s (fingerprint %s) onto %s." % (name or "a Stump", identity_fingerprint(files), here or target))
+    print("The Stump it came from must not run any more: two Stumps with one identity confuse the mesh.")
+    if not ask_yes_no("Go on?", True):
+        return False
+    if is_pc:
+        folder = Path(str(target)).expanduser()
+        if not _save_before_replacing(lambda: pc_identity(folder), files, here, here or folder):
+            return False
+        pc_put_identity(folder, files)
+        print(green("Done.") + " A running Stump restarts by itself in a few seconds, as %s." % (name or "that Stump"))
+        return True
+    if not _save_before_replacing(lambda: board_identity(target), files, here, here or target):
+        return False
+    if not board_put_identity(target, files):
+        print(yellow("Not all of it arrived: try again."))
+        return False
+    run(["mpremote", "connect", target, "reset"], timeout=15)
+    print(green("Done.") + " The board restarts as %s." % (name or "that Stump"))
+    return True
+
+
+def save_identity(target, path=None):
+    """--save-identity: a Stump's identity into a keepsake."""
+    is_pc = (Path(str(target)).expanduser() / "stump_pc.py").is_file()
+    folder = Path(str(target)).expanduser()
+    try:
+        files = pc_identity(folder) if is_pc else board_identity(target)
+    except IdentityUnreadable as e:
+        print(yellow("Its identity won't read whole (%s): nothing saved. Try again (a CAM: unplug it and plug it back in)." % e))
+        return False
+    name = _folder_name(folder) if is_pc else board_name(target)
+    if not files:
+        print(yellow("No identity on that Stump yet: it makes one the first time it starts."))
+        return False
+    if not path:
+        hint("Whoever has this file can be this Stump on the mesh: keep it safe (a USB key, a password manager).")
+        path = ask("Where", str(Path.home() / _keepsake_name(name)))
+    try:
+        p = save_keepsake(files, name, path)
+    except OSError as e:
+        print(yellow("Couldn't write it there: %s" % e))
+        return False
+    print(green("Saved: %s" % p) + "  (fingerprint %s). Keep it safe; don't share it." % identity_fingerprint(files))
+    return True
+
+
+# ── Announce stamps (1.0.0-beta.86) ──────────────────────────────────
+# A Stump with "Announce stamps" on (/admin) lists the destinations it
+# announces in rns/stamps_wanted.json, each with its stamp material; a
+# stamp is 14 bytes whose SHA-256 after that material starts with
+# STAMP_COST zero bits (urns/dstamp.py). A board finds them slowly;
+# here every core works on them, then they go in rns/stamps.json, which
+# the Stump reads within a minute.
+STAMP_COST = 25
+STAMP_LEN = 14
+
+
+def _stamp_ok(material, stamp, cost=None):
+    import hashlib
+    cost = STAMP_COST if cost is None else cost
+    d = hashlib.sha256(material + stamp).digest()
+    full, rest = cost // 8, cost % 8
+    return len(stamp) == STAMP_LEN and not any(d[:full]) and (not rest or d[full] < (1 << (8 - rest)))
+
+
+def _stamp_search(args):
+    """One worker's share: up to `tries` random stamps; the first that
+    meets the cost, or None."""
+    import hashlib
+    material, tries, cost = args
+    full, rest = cost // 8, cost % 8
+    limit = 1 << (8 - rest) if rest else 256
+    zero = bytes(full)
+    sha, rnd = hashlib.sha256, os.urandom
+    base = sha(material)
+    for _ in range(tries):
+        s = rnd(STAMP_LEN)
+        h = base.copy()
+        h.update(s)
+        d = h.digest()
+        if d[:full] == zero and d[full] < limit:
+            return s
+    return None
+
+
+def find_stamp(material, cost=None, progress=None):
+    """A stamp for this material, every core on it."""
+    import multiprocessing
+    cost = STAMP_COST if cost is None else cost
+    n = max(1, multiprocessing.cpu_count())
+    chunk = 200000
+    done = 0
+    with multiprocessing.Pool(n) as pool:
+        while True:
+            for s in pool.imap_unordered(_stamp_search, [(material, chunk, cost)] * n):
+                done += chunk
+                if s is not None:
+                    pool.terminate()
+                    return s
+            if progress:
+                progress(done)
+
+
+def _stamps_files(target):
+    """(is_pc, folder or port, its wanted list, its stamps): read from a
+    computer Stump's folder or a board."""
+    folder = Path(str(target)).expanduser()
+    is_pc = (folder / "stump_pc.py").is_file()
+    def _json(text):
+        try:
+            d = json.loads(text[text.index("{"):text.rindex("}") + 1])
+            return d if isinstance(d, dict) else {}
+        except ValueError:
+            return {}
+    if is_pc:
+        read = lambda name: _json((folder / "rns" / name).read_text(encoding="utf-8")) if (folder / "rns" / name).is_file() else {}
+    else:
+        def read(name):
+            ok, out = run(["mpremote", "connect", str(target), "fs", "cat", ":rns/" + name], timeout=30)
+            return _json(out or "") if ok else {}
+    return is_pc, folder if is_pc else target, read("stamps_wanted.json"), read("stamps.json")
+
+
+def stamp_announces(target):
+    """--stamp-announces: works out the stamps a Stump is missing and gives
+    them to it. True when it has them all."""
+    is_pc, where, wanted, have = _stamps_files(target)
+    if not wanted:
+        print(yellow("That Stump doesn't list what it announces yet.") + " In its /admin, Stump settings -> Announcing, tick"
+              " \"Announce stamps\", let it announce once (a few minutes), then run this again.")
+        return False
+    todo = {}
+    for h, m in wanted.items():
+        try:
+            material = bytes.fromhex(m)
+            if not _stamp_ok(material, bytes.fromhex(have.get(h, ""))):
+                todo[h] = material
+        except ValueError:
+            continue
+    if not todo:
+        print(green("Its %d announce stamp(s) are all there." % len(wanted)))
+        return True
+    print("Working out %d announce stamp(s) (%d bits each; about 2^%d tries, every core of this computer)..."
+          % (len(todo), STAMP_COST, STAMP_COST))
+    t0 = time.time()
+    for i, (h, material) in enumerate(sorted(todo.items()), 1):
+        st = find_stamp(material, progress=lambda n: print("\r  %d/%d  %s...  %d million tries"
+                                                          % (i, len(todo), h[:8], n // 1000000), end="", flush=True))
+        have[h] = st.hex()
+        print("\r  %d/%d  %s  found%s" % (i, len(todo), h[:8], " " * 24))
+    print("  (%d s)" % int(time.time() - t0))
+    data = json.dumps(have)
+    if is_pc:
+        (where / "rns").mkdir(exist_ok=True)
+        (where / "rns" / "stamps.json").write_text(data, encoding="utf-8")
+    else:
+        tmp = Path(tempfile.mkdtemp()) / "stamps.json"
+        tmp.write_text(data, encoding="utf-8")
+        good, _ = run(["mpremote", "connect", str(where), "fs", "cp", str(tmp), ":rns/stamps.json"], timeout=30)
+        if not good:
+            print(yellow("Couldn't copy them to the board: try again."))
+            return False
+    print(green("Done.") + " The Stump takes them within a minute and announces stamped.")
+    return True
+
+
 def _wrap(text, width):
     """Minimal word wrap for help text -- no textwrap dependency."""
     words, line, out = text.split(), "", []
@@ -1671,7 +2537,7 @@ def _in(prompt):
             direct = False
         if direct:
             prompt = "  " + prompt
-    return input(prompt)
+    return input(_shown(prompt))
 
 
 TIMINGS_FILE = Path.home() / ".provisioner" / "timings.json"
@@ -1973,6 +2839,29 @@ def _tty():
     return sys.stdout.isatty()
 
 
+# A choice in a prompt is shown bold, its key and what it does: "Press
+# **e** to **change** a section" (1.0.0-beta.77: they read as part of the
+# sentence before). Marked in the text, so an answers file still keys a
+# question by its words; drawn bold only on a terminal that shows it.
+_B0, _B1 = "\x01", "\x02"
+
+
+def _k(text):
+    """A key, or what it does, in a prompt: bold where it's shown."""
+    return _B0 + str(text) + _B1
+
+
+def _plain(text):
+    return str(text).replace(_B0, "").replace(_B1, "")
+
+
+def _shown(text):
+    t = str(text)
+    if _B0 not in t:
+        return t
+    return t.replace(_B0, "\033[1m").replace(_B1, "\033[0m") if _tty() else _plain(t)
+
+
 def _ansi(text, code):
     return f"\033[{code}m{text}\033[0m" if _tty() else text
 
@@ -2014,7 +2903,7 @@ ASK_LIMIT = 5             # the same question this often: the answers can't sett
 
 
 def _qkey(text):
-    t = str(text)
+    t = _plain(text)
     if "?" in t:
         t = t.split("?", 1)[0]
     out, depth = [], 0
@@ -2061,7 +2950,7 @@ def _from_answers(prompt):
         sys.exit(3)
     if k in ANSWERS["map"]:
         ANSWERS["used"].add(k)
-        print("%s: (answered from %s)" % (prompt, Path(ANSWERS["file"]).name))
+        print("%s: (answered from %s)" % (_plain(prompt), Path(ANSWERS["file"]).name))
         return ANSWERS["map"][k]
     return _NOT_GIVEN
 
@@ -2092,7 +2981,7 @@ def ask(prompt, default=None):
             return default if default is not None else ""
         if default is None:
             _no_answer(prompt)
-        print("%s: %s (the default)" % (prompt, default))
+        print("%s: %s (the default)" % (_plain(prompt), default))
         return default
     if a is not _NO_FILE:
         return "" if a is None else str(a)
@@ -2124,7 +3013,7 @@ def ask_yes_no(prompt, default=True):
         if ANSWERS["record"] is not None:
             _record(prompt, bool(default))
         else:
-            print("%s: %s (the default)" % (prompt, "yes" if default else "no"))
+            print("%s: %s (the default)" % (_plain(prompt), "yes" if default else "no"))
         return default
     if a is not _NO_FILE:
         if isinstance(a, bool):
@@ -2135,7 +3024,7 @@ def ask_yes_no(prompt, default=True):
             return False
         print(red("\"%s\": %r isn't a yes or a no in the answers file." % (_qkey(prompt), a)))
         sys.exit(3)
-    yn = "Y/n" if default else "y/N"
+    yn = _k("Y/n" if default else "y/N")
     while True:
         raw = _in(f"{prompt} [{yn}]: ").strip().lower()
         if raw == "?" and _show_help():
@@ -2147,6 +3036,17 @@ def ask_yes_no(prompt, default=True):
         if raw in _NO:
             return False
         print(f"  '{raw}' isn't a yes or a no -- please answer y or n.")
+
+
+def _option(i, opt):
+    """A numbered option, its number and its name bold (the name: what's
+    before " -- " or " — ", or all of it)."""
+    t = str(opt)
+    for sep in (" -- ", " — ", " - "):
+        if sep in t:
+            name, rest = t.split(sep, 1)
+            return "%s %s%s%s" % (_k("%d)" % i), _k(name), sep, rest)
+    return "%s %s" % (_k("%d)" % i), _k(t))
 
 
 def ask_choice(prompt, options):
@@ -2170,12 +3070,12 @@ def ask_choice(prompt, options):
         for i, o in enumerate(options, 1):
             print("  %d) %s" % (i, o))
         sys.exit(3)
-    print(prompt)
+    print(_shown(prompt))
     for i, opt in enumerate(options, 1):
-        print(f"  {i}) {opt}")
+        print("  " + _shown(_option(i, opt)))
     while True:
         # Enter takes the first option: the recommended one comes first.
-        raw = _in(f"Choose 1-{len(options)} [1]: ").strip() or "1"
+        raw = _in("Choose %s [%s]: " % (_k("1-%d" % len(options)), _k("1"))).strip() or "1"
         if raw == "?" and _show_help():
             continue
         if raw.isdigit() and 1 <= int(raw) <= len(options):
@@ -2374,8 +3274,8 @@ def ask_wifi(prompt, default="", scan=None):
                 print("  %2d) %s" % (i, n["ssid"]))
                 continue
             print("  %2d) %s %s%s" % (i, _bars(n["signal"]), n["ssid"], "" if n["open"] else ("  🔒" if _fancy() else "  (password)")))
-        print("   r) look again     or type a name that isn't listed")
-        raw = _in("Choose 1-%d%s: " % (len(nets), " [%s]" % default if default else "")).strip()
+        print("   " + bold("r)") + " " + bold("look again") + "     or type a name that isn't listed")
+        raw = _in("Choose %s%s: " % (_k("1-%d" % len(nets)), " [%s]" % default if default else "")).strip()
         if raw.lower() == "r":
             continue
         if not raw:
@@ -2850,8 +3750,8 @@ def resolve_path(default_path, description, remember_key=None, is_dir=True,
         if len(hints) == 1:
             # One match: Enter takes it ("blank to skip" here was a trap:
             # the file was right there and Enter skipped it).
-            more = ", or 'd' to download automatically" if download_fn else ""
-            raw = ask(f"  Enter to use 1, or type another path{more}, or 's' to skip")
+            more = ", or %s to %s" % (_k("d"), _k("download automatically")) if download_fn else ""
+            raw = ask("  %s to %s, or type another path%s, or %s to %s" % (_k("Enter"), _k("use 1"), more, _k("s"), _k("skip")))
             if not raw:
                 raw = "1"
             elif raw.strip().lower() in ("s", "skip"):
@@ -3404,7 +4304,7 @@ def _free_the_port(port):
         if not who:
             return True
         explain_port_busy(port)
-        ask("  Press Enter once it's closed")
+        ask("  Press %s once it's closed" % _k("Enter"))
     return not port_holder(port)
 
 
@@ -3443,6 +4343,8 @@ def manifest_candidates(fw_dir):
         rel = f.relative_to(fw_dir).as_posix()
         if rel in MANIFEST_EXCLUDE:
             continue
+        if any(part.startswith(".") for part in rel.split("/")):
+            continue                        # a tool's own files (.ruff_cache/, .idea/, .DS_Store): never firmware
         if rel.split("/")[0] in RUNTIME_STATE_DIRS:
             continue                        # a node's own state (identity!), never firmware
         # A plugin folder's files are hashed in its own plugin.json; the
@@ -4746,9 +5648,13 @@ def config_wizard(board_type):
             profile["heltec_port"] = 7633
 
 
-    def sec_rest_custom():
-        # ---- Packs ----
-        # Asked before the persona and the theme: a pack can bring both.
+    def sec_packs():
+        # Packs, a step of their own (1.0.0-beta.75): before, they were the
+        # first of "Everything else", so changing them meant every other
+        # question again. Asked before the bot and the look: a pack can
+        # bring both. --packs installs, updates and removes them later.
+        subhead("Packs", "A pack adds plugins (chat commands, pages), and sometimes a bot, a look and "
+                         "files for the SD card. None is needed; --packs adds, updates or removes them later.")
         try:
             fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
             packs = choose_packs(fw, one_list=True)
@@ -4756,10 +5662,38 @@ def config_wizard(board_type):
             print(f"  (pack scan skipped: {e})")
             packs = []
         profile["packs"] = [str(p["source"]) for p in packs]
-        persona = {}
+        # Their own settings (the plugins' questions), asked here, with them.
+        try:
+            profile["pack_config"] = configure_plugins(None, extra=_pack_plugin_specs(packs), builtins=False,
+                                                       preset=_password_keys(profile)) if packs else {}
+        except Exception as e:
+            print(f"  (pack settings skipped: {e})")
+            profile["pack_config"] = {}
+        persona, theme = {}, None
         for p in packs:
             persona = p["spec"].get("persona") or persona
-        pack_themes = [p["spec"]["theme"] for p in packs if p["spec"].get("theme", {}).get("name")]
+            theme = p["spec"]["theme"] if (p["spec"].get("theme") or {}).get("name") else theme
+        profile["pack_look"] = False
+        if persona or theme:
+            what = " and ".join(x for x in ("its bot (%s)" % persona.get("bot_name") if persona.get("bot_name") else
+                                            ("its bot" if persona else ""),
+                                            "its look (%s)" % theme["name"] if theme else "") if x)
+            if ask_yes_no("Use %s?" % what, True):
+                if persona:
+                    profile["bot_name"] = persona.get("bot_name") or profile.get("bot_name") or "BarKeep"
+                    profile["mesh_greeting"] = persona.get("mesh_greeting") or ""
+                if theme:
+                    profile["theme"] = theme["name"]
+                profile["pack_look"] = True
+
+    def _chosen_packs():
+        return [p for p in (load_pack(x) for x in profile.get("packs") or []) if p]
+
+    def sec_rest_custom():
+        packs = _chosen_packs()
+        persona = {"bot_name": profile.get("bot_name"), "mesh_greeting": profile.get("mesh_greeting")} \
+            if profile.get("pack_look") else {}
+        pack_themes = [p["spec"]["theme"] for p in packs if (p["spec"].get("theme") or {}).get("name")]
 
         # ---- Local greeter name ----
         print()
@@ -4784,10 +5718,10 @@ def config_wizard(board_type):
         # the wizard starts.
         try:
             fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
-            profile["plugin_config"] = configure_plugins(fw, extra=_pack_plugin_specs(packs), preset=_password_keys(profile))
+            profile["builtin_config"] = configure_plugins(fw, preset=_password_keys(profile))
         except Exception as e:
             print(f"  (plugin scan skipped: {e})")
-            profile["plugin_config"] = {}
+            profile["builtin_config"] = {}
 
         # ---- Credit economy ----
         print()
@@ -4885,12 +5819,12 @@ def config_wizard(board_type):
 
     def sec_rest(custom):
         subhead("Everything else", "These all have working defaults, and most can be changed later in "
-                                   "/admin. Answer n to go through them now: packs, the bot, the plugins' "
+                                   "/admin. Answer n to go through them now: the bot, the plugins' "
                                    "settings, file sharing, features, the propagation node, the look.")
         for line in rest_defaults_text(profile):
             print("  " + dim(line))
         # With an answers file every old question is consulted, as before.
-        if ask_yes_no("Keep these defaults? (n: go through them)", ANSWERS["map"] is None):
+        if ask_yes_no("Keep these defaults? (%s: %s)" % (_k("n"), _k("go through them")), ANSWERS["map"] is None):
             apply_rest_defaults(profile)
         else:
             custom()
@@ -4899,7 +5833,7 @@ def config_wizard(board_type):
         sections = [("Name", sec_name)] + \
             ([("Wi-Fi", sec_wifi)] if board_type == "cam" else []) + \
             [("Chain", sec_chain), ("The Heltec", sec_heltec), ("Passwords", sec_passwords),
-             ("Everything else", lambda: sec_rest(sec_rest_custom))]
+             ("Packs", sec_packs), ("Everything else", lambda: sec_rest(sec_rest_custom))]
         STEP["of"] = len(sections)
         for i, (title, fn) in enumerate(sections):
             STEP["n"] = i + 1
@@ -4907,6 +5841,11 @@ def config_wizard(board_type):
                 fn()
         STEP["n"] = STEP["of"] = 0
         review_answers(profile, sections)
+        # The packs' settings and the built-in plugins', whichever step
+        # was asked again in the review.
+        if "builtin_config" in profile or "pack_config" in profile:
+            profile["plugin_config"] = dict(profile.pop("pack_config", None) or {},
+                                            **(profile.pop("builtin_config", None) or {}))
         profile.setdefault("plugin_config", {}).update(_password_keys(profile))
     node_name = profile["node_name"]
 
@@ -5007,7 +5946,7 @@ def ask_features():
         return [k for k, label in FEATURES if ask_yes_no("  Offer " + label + "?", True)]
     print("  Features: " + "  ".join("%d %s" % (i, label) for i, (k, label) in enumerate(FEATURES, 1)))
     while True:
-        raw = ask("  Features to offer (Enter: all four, or the numbers to keep)", "")
+        raw = ask("  Features to offer (%s: %s, or %s)" % (_k("Enter"), _k("all four"), _k("the numbers to keep")), "")
         if not raw:
             return [k for k, _ in FEATURES]
         try:
@@ -5031,26 +5970,31 @@ def _password_keys(profile):
 
 
 def rest_defaults_text(profile):
-    return ["Packs: none   Look: Amber   Features: chat, billboard, files, about",
-            "File sharing: free   Propagation node: off   Bot: BarKeep, no auto-reply"]
+    look = (profile.get("theme") or "amber").capitalize() if profile.get("pack_look") else "Amber"
+    bot = "%s%s" % (profile.get("bot_name"), ", its auto-reply" if profile.get("mesh_greeting") else ", no auto-reply") \
+        if profile.get("pack_look") else "BarKeep, no auto-reply"
+    return ["Look: %s   Features: chat, billboard, files, about" % look,
+            "File sharing: free   Propagation node: off   Bot: %s" % bot]
 
 
 def apply_rest_defaults(profile):
     """The setup's "keep these defaults": what answering every remaining
     question with Enter gives, without the questions."""
-    profile["packs"] = []
-    profile["bot_name"] = "BarKeep"
-    profile["mesh_greeting"] = ""
+    profile.setdefault("packs", [])          # their own step (1.0.0-beta.75)
+    if not profile.get("pack_look"):
+        profile["bot_name"] = "BarKeep"
+        profile["mesh_greeting"] = ""
     try:
         fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
-        profile["plugin_config"] = configure_plugins(fw, preset=_password_keys(profile), quiet=True)
+        profile["builtin_config"] = configure_plugins(fw, preset=_password_keys(profile), quiet=True)
     except Exception:
-        profile["plugin_config"] = _password_keys(profile)
+        profile["builtin_config"] = _password_keys(profile)
     profile["credits_enabled"] = False
     profile["credit_weights"] = DEFAULT_CREDIT_WEIGHTS.copy()
     profile["features"] = [k for k, _ in FEATURES]
     profile["propagation_node"] = False
-    profile["theme"] = "amber"
+    if not (profile.get("pack_look") and profile.get("theme")):
+        profile["theme"] = "amber"
 
 
 def review_lines(profile):
@@ -5099,7 +6043,8 @@ def review_answers(profile, sections):
         return
     while True:
         box("Your answers", review_lines(profile))
-        raw = _in("Enter to go on %s e to change a section: " % ("·" if _fancy() else "-")).strip().lower()
+        raw = _in("%s to %s %s %s to %s: " % (_k("Enter"), _k("go on"), "·" if _fancy() else "-",
+                                              _k("e"), _k("change a section"))).strip().lower()
         if raw != "e":
             return
         title = ask_choice("Which section?", [t for t, _ in sections])
@@ -6008,7 +6953,7 @@ def _cam_after_board(r, port, app_dir):
     else:
         ok = push_config_to_board(port, "cam", profile)
         if profile.get("packs"):
-            ok = install_packs(port, [p for p in (load_pack(x) for x in profile["packs"]) if p]) and ok
+            ok = all([board_install_pack(port, p) for p in (load_pack(x) for x in profile["packs"]) if p]) and ok
         banner("Finding the node's addresses")
         print("Restarting the board so it boots with the new settings...")
         run(["mpremote", "connect", port, "reset"], timeout=15)
@@ -6136,10 +7081,10 @@ def start_menu(version=None):
              "before anything touches a board.", "", "What are you setting up?", ""]
     width = max(len(t) for _, t, _ in ROLES)
     for i, (_, title, what) in enumerate(ROLES, 1):
-        lines.append("%d) %s  %s" % (i, bold(title.ljust(width)), what))
+        lines.append("%s %s  %s" % (bold("%d)" % i), bold(title.ljust(width)), what))
     box("The Provisioner", lines)
     while True:
-        raw = input("Choose 1-%d (blank to quit): " % len(ROLES)).strip()
+        raw = input(_shown("Choose %s (%s to %s): " % (_k("1-%d" % len(ROLES)), _k("blank"), _k("quit")))).strip()
         if not raw:
             return None
         if raw.isdigit() and 1 <= int(raw) <= len(ROLES):
@@ -6155,14 +7100,14 @@ def fix_menu():
         ("Find a CAM's addresses", "ip"),
         ("Update a board to this release's Stump image (keeps its settings)", "image"),
         ("Re-upload the Stump files to a CAM (keeps its settings)", "upload"),
-        ("Add a pack to a CAM", "pack"),
+        ("A CAM's packs: install, update, remove", "pack"),
         ("Update the Tools page on a CAM's card", "tools"),
         ("Erase a CAM's SD card", "wipe"),
         ("Erase a board's flash (a CAM or a Heltec): start it over", "erase"),
         ("Check the tools on this computer", "toolcheck"),
     ]
-    box("Check or fix something", ["%d) %s" % (i, a) for i, (a, _) in enumerate(actions, 1)])
-    raw = input("Choose 1-%d (blank to go back): " % len(actions)).strip()
+    box("Check or fix something", ["%s %s" % (bold("%d)" % i), a) for i, (a, _) in enumerate(actions, 1)])
+    raw = input(_shown("Choose %s (%s to %s): " % (_k("1-%d" % len(actions)), _k("blank"), _k("go back")))).strip()
     if not raw.isdigit() or not 1 <= int(raw) <= len(actions):
         return
     what = actions[int(raw) - 1][1]
@@ -6190,12 +7135,7 @@ def fix_menu():
     elif what == "image":
         update_image(port)
     elif what == "pack":
-        packs = discover_packs()
-        chosen = choose_packs(_remembered_path("stump_app_dir") or STUMP_APP_DIR, packs) if packs else []
-        if chosen:
-            install_packs(port, chosen)
-        elif not packs:
-            print("  No packs found. Put pack folders or .zip files in %s" % PACKS_DIR)
+        packs_screen(port)
     elif what == "tools":
         install_tools_on_node(port)
     elif what == "wipe":
@@ -6391,7 +7331,14 @@ def interactive_wizard():
         else:
             ok = push_config_to_board(port, role, profile)
             if role == "cam" and profile.get("packs"):
-                ok = install_packs(port, [p for p in (load_pack(x) for x in profile["packs"]) if p]) and ok
+                ok = all([board_install_pack(port, p) for p in (load_pack(x) for x in profile["packs"]) if p]) and ok
+            if role == "cam" and flashed:
+                # A Stump brought back (1.0.0-beta.76): its identity on the
+                # board before it first starts.
+                back = ask_restore_identity()
+                if back and _save_before_replacing(lambda: board_identity(port), back[0], profile.get("node_name"), port) \
+                        and board_put_identity(port, back[0]):
+                    r.note("Identity", "%s, brought back" % (back[1] or identity_fingerprint(back[0])))
             if role == "cam":
                 banner("Finding the node's addresses")
                 print("Restarting the board so it boots with the new settings...")
@@ -6409,6 +7356,10 @@ def interactive_wizard():
                 else:
                     print("No address yet: that's normal right after an upload. Power-cycle the")
                     print("board, wait a few seconds, then: python3 provisioner.py --get-ip %s" % port)
+                if flashed:
+                    kept = offer_save_identity(_identity_or_none(lambda: board_identity(port), port), profile.get("node_name"))
+                    if kept:
+                        r.note("Identity", "saved in %s: keep it safe" % kept)
                 chain = profile.get("chain") or {}
                 if chain.get("enabled"):
                     r.note("Chain", "first Stump" if not chain.get("uplink_ssid") else
@@ -6870,8 +7821,9 @@ def _pc_change_settings(r, folder, cfg):
     """An update keeps every setting. What to change, if anything: just
     the storage, or all the questions again. True for all the questions."""
     while True:
-        a = (ask("Change something? s: the storage (now %d MB) · a: all the questions again · Enter: nothing"
-                 % int(cfg.get("PC_STORAGE_MB") or PC_STORAGE_DEFAULT_MB)) or "").strip().lower()
+        a = (ask("Change something? %s: %s (now %d MB) · %s: %s · %s: %s"
+                 % (_k("s"), _k("the storage"), int(cfg.get("PC_STORAGE_MB") or PC_STORAGE_DEFAULT_MB),
+                    _k("a"), _k("all the questions again"), _k("Enter"), _k("nothing"))) or "").strip().lower()
         if a in ("", "n", "no", "nothing"):
             return False
         if a in ("a", "all", "y", "yes"):
@@ -7635,6 +8587,14 @@ def setup_pc(folder=None, reconfigure=False):
     if rel:
         r.note("Release", rel)
     r.end("done", "%d file(s) updated%s, Stump %s" % (n, ", %d old one(s) removed" % len(gone) if gone else "", rel or "?"))
+    if first:
+        # A Stump brought back (1.0.0-beta.76): its saved identity, or its
+        # old folder. Otherwise its own, made now so it can be saved.
+        back = ask_restore_identity()
+        if back and _save_before_replacing(lambda: pc_identity(folder), back[0], _folder_name(folder), folder):
+            pc_put_identity(folder, back[0])
+            r.note("Identity", "%s, brought back" % (back[1] or identity_fingerprint(back[0])))
+        pc_new_identity(folder)
 
     r.start("Configure")
     profile = None
@@ -7650,7 +8610,7 @@ def setup_pc(folder=None, reconfigure=False):
         _pc_ensure_bleak(folder)
 
     r.start("Packs")
-    packs = []
+    packs, manage = [], False
     if profile and profile.get("packs"):
         packs = [p for p in (load_pack(x) for x in profile["packs"]) if p]
     elif not first:
@@ -7667,9 +8627,15 @@ def setup_pc(folder=None, reconfigure=False):
         new = [p for p in found if p["spec"]["name"] not in have]
         if new:
             print("Packs this Stump doesn't have: " + ", ".join(p["spec"]["name"] for p in new))
-            packs += choose_packs(fw, new)
-    if packs:
-        _pc_install_packs(folder, packs)
+            if ANSWERS["map"] is not None or ANSWERS["record"] is not None:
+                packs += choose_packs(fw, new)      # as before: an answers file says which
+        # Changing them is a step of its own, not the whole setup again.
+        manage = ANSWERS["map"] is None and ANSWERS["record"] is None
+    for p in packs:
+        pc_install_pack(folder, p)
+    if manage and (ask("%s: %s (install, update, remove) · %s: %s" % (_k("p"), _k("its packs"), _k("Enter"), _k("go on")))
+                   or "").strip().lower() == "p":
+        packs_screen(folder)
     _pc_install_tools(fw, folder)
     print("Tools page: ready")
     r.end()
@@ -7732,6 +8698,10 @@ def setup_pc(folder=None, reconfigure=False):
         else:
             r.state[[n for n, _ in r.steps].index("Chain")] = "fail"
             r.note("Chain", red("not linked yet: python3 provisioner.py --check-chain"))
+    if first:
+        kept = offer_save_identity(_identity_or_none(lambda: pc_identity(folder), folder), _folder_name(folder))
+        if kept:
+            r.note("Identity", "saved in %s: keep it safe" % kept)
     r.note("Open", "http://localhost/ on this computer (8080 if 80 was taken)")
     r.end("done", "running, and at every login" if started else "start it with the command below")
     r.summary("More: docs/PC.md (the hotspot, the Heltec, chaining with CAM Stumps).")
@@ -7835,8 +8805,9 @@ def main():
                 fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
                 chosen = choose_packs(fw, packs)
                 if chosen:
-                    print("  (Their settings keep their defaults: run the full wizard to set them.)")
-                    install_packs(port, chosen)
+                    print("  (Their settings keep their defaults: change them in /admin.)")
+                    for p in chosen:
+                        board_install_pack(port, p)
     elif "--list-packs" in args:
         fw = _remembered_path("stump_app_dir") or STUMP_APP_DIR
         packs = discover_packs(args[args.index("--list-packs") + 1:])
@@ -7845,6 +8816,28 @@ def main():
         for pack in packs:
             describe_pack(pack, firmware_plugin_api(fw))
             print()
+    elif "--packs" in args:
+        idx = args.index("--packs")
+        target = args[idx + 1] if len(args) > idx + 1 and not args[idx + 1].startswith("--") else None
+        target = target or ask_stump_target()
+        sys.exit(0 if target and packs_screen(target) else 1)
+    elif "--save-identity" in args:
+        idx = args.index("--save-identity")
+        rest = [a for a in args[idx + 1:idx + 3] if not a.startswith("--")]
+        target = rest[0] if rest else ask_stump_target("Whose identity?")
+        sys.exit(0 if target and save_identity(target, rest[1] if len(rest) > 1 else None) else 1)
+    elif "--stamp-announces" in args:
+        idx = args.index("--stamp-announces")
+        rest = [a for a in args[idx + 1:idx + 2] if not a.startswith("--")]
+        target = rest[0] if rest else ask_stump_target("Whose announce stamps?")
+        sys.exit(0 if target and stamp_announces(target) else 1)
+    elif "--restore-identity" in args:
+        idx = args.index("--restore-identity")
+        rest = [a for a in args[idx + 1:idx + 3] if not a.startswith("--")]
+        if len(rest) < 2:
+            print("Usage: provisioner.py --restore-identity PORT|STUMP_FOLDER FILE|OLD_STUMP_FOLDER")
+            sys.exit(1)
+        sys.exit(0 if restore_identity(rest[0], rest[1]) else 1)
     elif "--install-pack" in args:
         idx = args.index("--install-pack")
         if len(args) < idx + 3:
@@ -7859,11 +8852,11 @@ def main():
         chosen = choose_packs(fw, packs)
         if chosen and (Path(port).expanduser() / "stump_pc.py").is_file():
             # A computer Stump's folder rather than a board's port.
-            _pc_install_packs(Path(port).expanduser(), chosen)
-            _pc_mark_updated(Path(port).expanduser())
+            for p in chosen:
+                pc_install_pack(Path(port).expanduser(), p)
             print("Done: a running Stump restarts by itself in a few seconds, with the pack.")
             sys.exit(0)
-        sys.exit(0 if (chosen and install_packs(port, chosen)) else 1)
+        sys.exit(0 if (chosen and all(board_install_pack(port, p) for p in chosen)) else 1)
     elif "--remove-plugin" in args:
         idx = args.index("--remove-plugin")
         if len(args) < idx + 3:

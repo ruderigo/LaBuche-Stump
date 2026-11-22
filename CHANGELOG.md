@@ -1,5 +1,117 @@
 # Changelog
 
+## 1.0.0-beta.88
+- **Meter 1.5: three readings made plain, and the airtime to apps apart** (from LaBuche's /meter after 14 hours):
+  - to apps, **how many went by radio and their bytes** ("36 packed, of them by radio 22 (1010 B)"): an app reached over the Wi-Fi or TCP (FireFly on Android has both) costs no airtime, and now isn't mixed in. By radio = the app's path comes in on the radio, or no path yet with a radio on;
+  - nothing counted reads a dash, not "100 %" ("by radio 0 messages, 0 B of text → 0 B sent (—)");
+  - the chain's line gets its share like the others ("425603 B → 249853 B (59%)");
+  - the line from apps says its bytes are **estimated**: each line is packed again on the Stump to count it, not read off the radio, so a long repeated line (a stress test) shows a few percent where chat shows about half.
+- **A board's message times are Unix time** (from the Android team). On an ESP32 Stump, the "ts" of room lines and DMs in /poll was MicroPython's clock, which counts from 2000, without the 946684800 s the rest of the firmware adds: a client dated a DM relayed by LaBuche 1996-11-21 and sorted it before older ones. `rrc.unix_now()` now stamps them, and the two things that compare with them use it too (a DM's lifetime, how far back #lora-mesh catches another Stump up). Computer and Pi Stumps were already right. Until a board learns the time from the network its messages read early 2000: a client can take anything before 2020 as "time unknown".
+- Tests: apps by radio or not (no path, a path on another interface, a path on the radio), the dash, the chain's share, the estimate (`meter_pack`); `unix_ts` (a board's ts in Unix time, the DM lifetime and the #lora-mesh catch-up on the same clock).
+
+## 1.0.0-beta.87
+- **Stump OS: a Stump on a Raspberry Pi, no terminal** (`final_firmware/docs/PI.md`; maintainers: `pi/README.md`). A card image for Pi 5, 4, 3B+ and Zero 2 W: Raspberry Pi OS Lite 64-bit with the Stump set up by its own Provisioner. Write it with Raspberry Pi Imager (or pick it from Imager's list, with Stump OS's catalogue added once), plug the Pi in:
+  - the Pi's Wi-Fi is the Stump's **open hotspot**, Stump-XXXX (particular to each Pi), at every boot, taking the chip from any other Wi-Fi set on the Pi; every name a phone asks is answered with 10.42.0.1, so the **sign-in page pops up by itself**;
+  - **each Pi makes its own identity** at its first start (none in the image) and names itself Stump-XXXX;
+  - the Stump runs from boot on port 80, restarted if it stops; a Heltec on USB later is found by itself;
+  - **the admin password is chosen at the first visit to /admin** (`ADMIN_CLAIM`), only until one is set; `stump-reset-admin.txt` on the card's boot partition clears it again;
+  - **update in place from /admin** (Ethernet for the internet): the newest release downloaded, its signature checked with the key already on the Pi, its Provisioner run on the Stump as an update -- settings, identity, rooms and files kept; anything that doesn't check changes nothing;
+  - **shut the Pi down from /admin** before unplugging it.
+  - Built by CI with pi-gen on an ARM runner after every release (and on any push touching `pi/`), checked without a Pi (its files, the Stump running inside it), put on the release with Imager's catalogue. The first real boot is a bench test.
+- **CI tests the computer Stump on ARM Linux** too (the processor a Pi has).
+- **settings.write_config:** a later line for the same key in config.py, which would have won at the next start, is removed when the key is written.
+- The release zip carries `pi/` (a Pi updates itself from it).
+- Tests: `stump_os_test` (the claim, the Pi's card, update and shutdown requests), `stump_update_test` (an update from a fake GitHub signed with a test key; a wrong signature, a wrong download, GitHub unreachable: nothing changes).
+
+## 1.0.0-beta.86
+- **Announce stamps, your choice** (/admin -> Stump settings -> Announcing, off by default). Reticulum 1.6.1 puts a proof-of-work stamp on announces, and a node can be set to ignore announces without one. Ticked, the Stump adds its own to every destination it announces: the same format, strength 25 (1.6.1's default target; a node enforcing stamps asks 23.5 by default), 18 bytes more per announce. A stamp depends only on the destination, so it's worked out once and kept (`rns/stamps.json`):
+  - a computer Stump works it out in the background (about a minute each);
+  - a board works on it a slice at a time between everything else (much longer; the time on an S3 still to be measured);
+  - or faster: `python3 provisioner.py --stamp-announces [PORT|FOLDER]` works out what the Stump lists in `rns/stamps_wanted.json` with every core of the computer (8–16 s each on a 2-core machine) and copies them over; the Stump takes them within a minute and announces again.
+  - Until a destination has its stamp, its announce goes as before. /admin shows how many are ready. The stamp asks no stamp of links to the Stump (link cost 0).
+- **Meter 1.4: `/meter ann`.** The announces sent, their bytes, and how many of those bytes are stamps, to see what stamping costs in airtime. On the Wi-Fi page, `/meter` shows it too.
+- Tests: Reticulum 1.6.1 takes a stamped Stump announce under stamp enforcement, and refuses an unstamped one (reference); the stamp maker, the files, a stamp that doesn't check (`announce_stamp`); `--stamp-announces` (Provisioner); `/meter ann`.
+
+## 1.0.0-beta.85
+- **A Reticulum 1.6.1 node's announce reads right.** Reticulum 1.6.1 (out 18 Nov) stamps every announce: it appends a marker, flags, a 14-byte proof-of-work stamp and the link cost to the announce's app data. Reference Reticulum hands applications the app data without it; urns didn't, so a 1.6.1 node's name read with 18 bytes of stamp after it (CI's NomadNet test: the Stump listed the node under its hash). urns now leaves the stamp out of what it keeps (the stamp isn't checked: 1.6.1 doesn't enforce stamps by default, and still takes a Stump's unstamped announces). 1.6.1's stamped path requests already read right.
+- **A reply waits for a 1.6.1 app's path.** A 1.6.1 app answers a path request only once its announce stamp is made: 16 s on CI the first time, minutes on a phone. The Stump gave up on a reply after 15 s, and the reply was lost (CI's AutoInterface test: the app's message arrived, the Stump's answer never did). An LXMF message now waits up to 3 minutes for its recipient's path, asking again every 30 s after the first 15 s (the radio's airtime); other path waits are as they were.
+- Tests: `announce_stamp` (new); the NomadNet and AutoInterface tests pass against Reticulum 1.6.1, their reference app using a cheap stamp so they never hang on making one.
+
+## 1.0.0-beta.84
+Two findings from the r36max team's review, and a third found while fixing them.
+- **Removing a pack deletes only the pack's own places.** With "delete what it keeps too", the Provisioner and Arborist took the folders to delete from the pack's record (`.from_pack`), read from the board or the Stump's folder, and trusted it. A tampered record could empty a board's SD card, and on a computer Stump an entry such as `/` or `..` reached outside its folder: anything the user running the Provisioner owns. Now only `plugins/<its plugin>`, its own Tools section (never one the Stump ships) and `home/<one file>` are taken from it, home files are deleted one by one, and a folder such as `lib/` given an `install.py` is never taken for a plugin.
+- **A pack's name must be a plain name** (as Arborist already asked). A downloaded pack named `../..` wrote its tools outside a computer Stump's folder, and removing it deleted there. A pack zip is also unpacked under a plain name.
+- **An identity that won't read whole is never taken as "no identity".** On a CAM, a garbled read let a restore write the new identity over the old one without saving it. The board now sends each identity file's size and SHA-256 and the copy is checked against them (tried twice); a computer Stump's damaged file counts too. A restore then stops and changes nothing, and nothing is made over it. When only the mailbox key differs, the one there is saved first too. Same in Arborist.
+- Tests: the crafted record (kept relative, so it can never reach outside the test's own folder), garbled reads, a mailbox-only difference, a damaged file, unsafe pack names.
+
+## 1.0.0-beta.83
+- **Meter 1.3 and Marco Polo 1.0 pass their own hash check again.** beta.82 renumbered a line in each after they were hashed, so Arborist and the Provisioner's shelf refused them. Both are rehashed; nothing in them changed.
+- **A test checks every pack the release ships** against its hashes (`tests/provisioner_test.py`), so a stale pack fails the tests instead of reaching a release.
+
+## 1.0.0-beta.82
+The test repo (potential-broccoli) merged in: packed text, the November code review's fixes, and two tester packs. It had numbered this work "beta.74", then "beta.78"; it ships here as beta.82, with everything of beta.74 to beta.81.
+- **Packed text: more of a chat line in each LoRa packet.** A packet holds 295 bytes of LXMF content whatever is in it; what a Stump sends is text, in three languages, much of it its own replies. Between two ends that both say they read it (a fifth item in their LXMF announce, `{"z": 1}`), a message's content now goes packed (`urns/ztext.py`): about 60% of its bytes for ordinary chat, a sixth for `/help` (800 bytes, a link and a transfer, now 134 bytes, one packet). To anyone else (Sideband, MeshChat, an older FireFly or Stump) text goes as it always did.
+  - The format is a standard one cut to size: a DEFLATE block whose Huffman tables and dictionary are fixed and never sent. Reading it is the platform's own inflate (MicroPython's `deflate`, zlib on a computer), at most 2048 bytes out: no parser of ours meets what the radio brings. Writing is 80 lines of Python, the same file on a board, a computer and in FireFly.
+  - `#lora-mesh` between Stumps over the radio: a piece is sized as sent, so more lines go in the same bytes on the air (a long names list often whole); the broadcast for several Stumps goes as `lb2`, packed, when all of them read it.
+  - `LXMF_PACKED_TEXT = False` in config.py turns it off. Docs: CLIENT_QUICKSTART, *Packed text*.
+- Tests: `ztext` (the format's tables and fixed messages; never longer; random and cut-short contents; the announce flag; who gets packed text; switched off; radio pieces; `lb2`); `tests/reference` (the announce still reads in upstream LXMF; packed messages both ways with reference LXMF and plain zlib; a batch too long for one packet fits packed).
+- **Meter pack** (`packs/meter-pack`): a tester's counter of what the Stump sends people's apps. `/meter` gives the bytes of text, the bytes as sent and how many messages fit one LoRa packet; `/meter 3` sends a fixed 403-byte test text (over a link as it is, one packet packed). `/meter room` estimates from the room's own latest lines, from the Wi-Fi page too (which is told that only LXMF messages are counted). It runs on any firmware since beta.53, so a kit is measured on beta.77, updated, and measured again. Since 1.2 it also counts what goes to other Stumps (a room's lines over the chain or the radio, the radio broadcast), which is all there is to count when everyone is on a Wi-Fi page. Since 1.3 the radio is counted apart from the chain, and so are the lines people's apps send in. It only counts: nothing sent is changed, nothing stored. Test: `meter_pack` (passes on beta.73, beta.77, beta.81 and this release).
+- **Marco Polo pack** (`packs/marcopolo-pack`): a tester's call and answer between Stumps. `/marco start 10 3 30` on one Stump writes ten calls in `#lora-mesh`, 30 s apart; every other Stump with the pack answers polo; `/marco` gives, for each, the polos back, the calls lost and the round trip (min / average / max). The lines travel as a person's do, which is the path being timed; a long call answered only once its last piece is in. Nothing on the air until a run is started. Test: `marcopolo_pack` (passes on beta.73, beta.77, beta.81 and this release).
+- **Code review, Nov 2026**, the fixes that came with it:
+  - **A message carrying an LXMF stamp was dropped by a board as forged.** A stamp is a fifth item after the four that are hashed and signed; to get the message's id the router packed those four again. A board's floats are 32 bits: the timestamp read and written back wasn't the sender's eight bytes, the id came out different, the signature failed ("its signature doesn't match its sender"). Never on a computer Stump, nor in the tests against upstream LXMF (both have 64-bit floats). The id is now made from the bytes received.
+  - **The LXMF router remembered without limit**: the id of every message taken in (30 days each, and a pass over all of them at each message), and a name for every address that ever announced, of any kind. Messages from addresses not heard yet cost their sender nothing to make, so a radio (or a device on the Wi-Fi) could fill a board's memory. Both are bounded now (256 ids and 160 names on a board, 4096 and 768 on a computer), the oldest going first; expired ids are cleared once a minute.
+  - A packet, a link packet and a resource are taken in by one function (three copies had drifted: only one marked how the message was encrypted, only one proved a repeated packet). The announce's data is made in one place: a stamp cost asked for at registration was in the first announce only.
+  - The Provisioner's manifest leaves out hidden files and folders (a linter's cache left in `final_firmware/` was taken for firmware).
+  - urns: imports nothing used (49, mostly `gc` beside `_gc_collect()`), in 19 files. No change in behaviour.
+  - Tests: `lxmf_router` (a stamped message with a real 64-bit timestamp; the three ways in; repeated packets; the caps); `provisioner` (hidden files). `lxmf_router` fails on beta.73: the stamped message refused, 204 ids held where 50 are allowed.
+  - Noted for later, not changed: docs/TODO.md (*From the review of November 2026*).
+
+## 1.0.0-beta.81
+After beta.80 the Mac set aside the dead home Wi-Fi route to a FireFly, then waited: its path request went unanswered (FireFly confirms its own Wi-Fi link can't send on Android), and the S3 didn't answer it either.
+- **A Stump answers path requests from what it heard, on a board too.** Its store of recent announces threw out any one when full (a MicroPython dict keeps no order: `next(iter())`), often the one a live path answers with; now the oldest one no path uses goes. And a destination that keeps announcing the same way has its stored announce renewed when it's gone. The S3 answers the Mac at once.
+- **`/node.json` never says `"name": null`**: its name from its settings until the node has set it (FireFly showed a "null" Stump).
+- **A client put back in its room (beta.79) before its name is heard again keeps the name it had**, so the "✓ ~nick" in that room is its own: FireFly switches rooms on its own join line.
+- Tests: `announce_cache` (new), `mesh_still_here`.
+
+## 1.0.0-beta.80
+- **A route that doesn't deliver is set aside.** On the kit, the Mac never answered a FireFly on LoRa (`/auth`: no answer; nothing it wrote reached the phone). The Mac, like every computer Stump, finds Reticulum apps on its home Wi-Fi (its Local network): it had heard the phone there once and kept a 1-hop path to it over the Wi-Fi, which the phone didn't take messages on; the FireFly's own announces, over the chain through the S3 (2 hops), were turned down as worse, for a day at a time. The boards, with no Local network, were fine. Now when two messages running to a room's client get no delivery proof over its route, while its announces come in over another, that route is set aside for an hour and another asked for; the client's next announce or the chain's answer is taken, and its answers reach it. A client heard no other way is only away: its route is kept.
+- Tests: `path_fallback` (new: the Mac's case, a proof in between, a client heard one way only, an hour later), `pc_lora_client_chain` (new: a LoRa client, on a simulated Heltec, adding a chained Stump with no radio from its QR code, writing to it, `/auth` answered and checked).
+
+## 1.0.0-beta.79
+Asked by the FireFly team:
+- **The release in the QR code.** `/address`'s link (its QR code, and *Open in FireFly*) ends with `&r=<release>`, the string the beacon carries in `r`. An app adding a Stump from its code knows at once whether it can skip `/auth` over LoRa (beta.71+), before any beacon. A hint only; the signed beacon has the last word. Apps that don't know `r` ignore it.
+- **A LoRa client stays in its room without a keepalive.** A quiet one was dropped after 5 minutes (`MESH_PEER_TIMEOUT`) unless it sent something. Now, at no airtime of its own:
+  - the delivery proof its LXMF sends back for each line the Stump pushes it counts as "still here": while the room talks, a client that's listening stays; one that's gone stops proving and leaves after 5 minutes, as before;
+  - so does an announce of its own (signed), for a room gone quiet;
+  - one that left anyway and comes back within an hour returns to the room it was in (if it may still be there: tiers, bans), not to `#lora-mesh`.
+- docs/CLIENT_QUICKSTART.md says so (the link's `r=`; presence: no keepalive needed).
+- Tests: `mesh_still_here` (new), `address_announce`, `pc_power`.
+
+## 1.0.0-beta.78
+- **Bavard 1.3: a lone Bavard talks in a shared room too.** With `#bavard` shared beyond its Stump (`/setchan … -wifi`), a Bavard posted nothing there unless it was in a duet: alone in the mesh it went quiet, as if broken. Now one that hears no other Bavard says its numbers there, as when the room is local; once others are about, only the duet shows, as before.
+- Tests: the pack's own (`bavard_four`: alone in a shared room, numbers; the others heard, quiet; the others gone, numbers again).
+
+## 1.0.0-beta.77
+- **Choices in the Provisioner's questions are bold**: the key and what it does, "Press **e** to **change a section**", "**s**: **the storage** · **a**: **all the questions again** · **Enter**: **nothing**", **[Y/n]**, a numbered option's number and name. They read as part of the sentence before, easy to miss. Bold only on a terminal that shows it; piped or in a log, plain. An answers file keys each question by its words, as before.
+- Tests: `provisioner` (marked, the same words, the same answers-file key; bold on a terminal, plain elsewhere; no prompt left offering Enter unmarked).
+
+## 1.0.0-beta.76
+- **A Stump's identity, kept in a file.** A fresh install made a new Stump on the mesh: a new address, a stranger to the Stumps it was chained with. Now its identity (its Reticulum keys, and its propagation mailbox's) can be saved in one file, `<its name>.stump-identity`, and brought back:
+  - `--save-identity [PORT|FOLDER] [FILE]` and `--restore-identity PORT|FOLDER FILE`; the restore also takes an old Stump's folder (`~/Stump.old`) in place of the file. The identity it had is saved first.
+  - A first setup asks whether there's one to bring back, and offers to save it: a computer Stump's identity is made before it first starts, so it's saved at once; a CAM's once it has started.
+  - Arborist's **Settings** tab: *Save its identity* and *Bring a saved identity back*, in the same format.
+  - Only the identity: settings are typed again. No passphrase; the file says what it is: whoever has it can be that Stump. Keep it safe, and never run two Stumps with one identity.
+- Tests: `provisioner` (saved, read back, a folder, damaged files; brought back onto a computer Stump and a board, the one it had saved first; the setup's questions), `arborist` (on the pretend board; the Provisioner's and Arborist's files read by each other; the Settings tab).
+
+## 1.0.0-beta.75
+- **Packs, on their own.** Changing a Stump's packs meant going through its whole setup again. Now:
+  - **`python3 provisioner.py --packs`** (or `--packs PORT` / `--packs FOLDER`): one Stump's packs, a board's or a computer Stump's, each pack here and each pack it has, with the version on it and the one here; **install**, **update** or **remove**. Removing asks whether what the pack keeps goes too: its saved data, Tools section, home files and theme. Nothing else is asked or changed. The Provisioner's menu for a CAM opens the same screen.
+  - **The setup asks packs in a step of their own**, **Packs**, with their own settings, before "Everything else" (which no longer has them); the review's `e` asks it again alone. A pack's bot and look are offered there.
+  - **A `--pc` update** brings the packs it has up to date, then offers `p` for its packs screen, instead of a question per missing pack (an answers file still answers those, as the RK3326 Provisioner does).
+  - **Arborist** gets a **Packs** tab: what the Stump has (with *Remove*, asking the same), and *Install or update a pack* (moved from the SD card tab).
+  - Each install records the pack in its plugin folders (`.from_pack`: name, version, Tools section, home files, theme), so it's updated and removed whole later. A pack from before beta.75 shows its version as not recorded until its next update.
+- Tests: `provisioner` (the screen on a computer Stump: install, update, remove with and without its data; a board's packs read; the setup's Packs step from an answers file; the `--pc` update), `arborist` (records, listing and removal on the pretend board; the Packs tab).
+
 ## 1.0.0-beta.74
 - **Updates clean up after themselves.** An update copied the new files and never removed the ones a release had dropped: a computer Stump updated through beta.73 still had `flasher_ui.py`, retired in beta.41. Now every update (`--pc`, `--upload-app` and the wizard's on a board, Arborist's **Update a Stump**) removes the files an earlier release put there and this one no longer has, and names them. Only those: a Stump's settings, identity, data and packs are never touched, nor a file inside a pack's folder.
 - The list is `RETIRED_FILES` in `provisioner.py` (for now `flasher_ui.py` and the native `lib/ed25519_fast_xtensawin.mpy`, 49 KB on a WROVER). `scripts/update_manifest.py` adds a file there when it leaves the firmware, and takes it off if it comes back; Arborist carries the list.
