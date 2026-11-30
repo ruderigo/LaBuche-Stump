@@ -119,7 +119,7 @@ firmware, or a standalone relay) and sets up a Stump on a computer
 | Browsers: phones, a Windows PC on the home Wi-Fi | ✓ | |
 | The door: phone on LoRa → CAM → handheld on the home Wi-Fi, no propagation node | ✓ (beta.90, 29 Nov 2026) | ✓ (the real Reticulum and LXMF) |
 | Entering `#lora-mesh` from a phone in one packet | ✓ (beta.91, 30 Nov 2026; not timed) | ✓ |
-| A WROVER and an S3 Stump on beta.91 with Bavard running, read from FireFly on the handheld and on Android | ✓ (30 Nov 2026) | |
+| A WROVER and an S3 Stump, both on beta.91, with Bavard running, read from FireFly on the handheld and on Android | ✓ (30 Nov 2026; not compared with beta.90) | |
 | Reticulum 1.6 stamps, hybrid and closed | | ✓ (against Reticulum 1.6.1; beta.92) |
 | Stump OS on a Raspberry Pi | | ✓ (the image built and started in CI; beta.87) |
 
