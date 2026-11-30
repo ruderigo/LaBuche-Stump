@@ -54,8 +54,8 @@ once, instead of waiting at a propagation node
 **Reticulum 1.6 stamps** (since beta.92). The Stump makes the proof of work Reticulum 1.6
 asks on announces, path requests and link requests. By default (*hybrid*,
 not the access mode of that name) it takes other nodes' traffic with or
-without one; *closed* refuses traffic without, as Reticulum 1.6.2 is planned to (`/admin` → Stump
-settings → Announcing).
+without one; *closed* refuses traffic without, as Reticulum 1.6.2 is planned to (`/admin` → On the air
+→ Stamps and announcing).
 
 **Chained Stumps** link over Wi-Fi (one's own, or the home Wi-Fi they
 share) and relay for each other, so a Stump without a radio still reaches
