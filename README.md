@@ -1,7 +1,7 @@
 # Project Stump
 
 [![Tests](https://github.com/ruderigo/SandBox_Stump_On/actions/workflows/tests.yml/badge.svg)](https://github.com/ruderigo/SandBox_Stump_On/actions/workflows/tests.yml)
-[![Release](https://img.shields.io/github/v/release/ruderigo/SandBox_Stump_On?include_prereleases)](https://github.com/ruderigo/SandBox_Stump_On/releases)
+[![Release](https://img.shields.io/github/v/release/ruderigo/LaBuche-Stump?include_prereleases)](https://github.com/ruderigo/LaBuche-Stump/releases)
 
 An off-grid community node, in beta. What changed: [CHANGELOG.md](CHANGELOG.md).
 
